@@ -76,6 +76,7 @@ class HeightView(QWidget):
             "dZ21_um": "Z2−Z1 · µm",
             "dZ32_um": "Z3−Z2 · µm",
             "status": "状态",
+            "spec_verdict": "高差判定",
         }
         names = {
             "running": "采集中",
@@ -84,6 +85,11 @@ class HeightView(QWidget):
             "complete": "已完成",
             "invalid_order": "面顺序异常",
             "out_of_spec": "高差超规格",
+        }
+        verdict_names = {
+            "pass": "符合规格",
+            "out_of_spec": "超规格",
+            "not_configured": "未设置规格",
         }
         rows = sorted(scan["rows"], key=lambda r: r["point_no"])
         self.table.setColumnCount(len(fields))
@@ -100,6 +106,8 @@ class HeightView(QWidget):
                     else (
                         names.get(value, value)
                         if key == "status"
+                        else verdict_names.get(value, value)
+                        if key == "spec_verdict"
                         else f"{value:.3f}" if key != "point_no" else str(value)
                     )
                 )

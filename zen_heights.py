@@ -134,7 +134,7 @@ def csv_fields(count):
         + [f"Z{i}_um" for i in range(1, count + 1)]
         + ["dZ21_um"]
         + (["dZ32_um"] if count == 3 else [])
-        + ["status"]
+        + ["status", "spec_verdict"]
     )
 
 
@@ -375,10 +375,11 @@ def execute_heights(
                         "实测面顺序异常：要求 Z1 < Z2 < Z3；保留有符号差值"
                     )
             row["status"] = "complete"
+            row["spec_verdict"] = "pass" if limits else "not_configured"
             for field, (minimum, maximum) in limits.items():
                 value = row[field]
                 if (minimum is not None and value < minimum) or (maximum is not None and value > maximum):
-                    row["status"] = "out_of_spec"
+                    row["spec_verdict"] = "out_of_spec"
                     scan["spec_violations"].append({
                         "point_no": index + 1, "field": field, "value_um": value,
                         "min_um": minimum, "max_um": maximum,

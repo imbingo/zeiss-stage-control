@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from zen_steps import make_step, validate_program, capability_issues
-from zen_heights import default_surfaces, face_parameters
+from zen_heights import default_surfaces, face_parameters, validate_height_trial
 from test_zen_program import body
 import test_zen_program as program_fixture
 from zen_hardware import AutofocusTimeout
@@ -378,7 +378,9 @@ class HeightTests(unittest.TestCase):
         scan = self.scan(result)
         self.assertTrue(scan["return_complete"])
         self.assertEqual(scan["spec_verdict"], "out_of_spec")
-        self.assertEqual(scan["rows"][0]["status"], "out_of_spec")
+        self.assertEqual(scan["rows"][0]["status"], "complete")
+        self.assertEqual(scan["rows"][0]["spec_verdict"], "out_of_spec")
+        validate_height_trial(body([step]), result)
         self.assertAlmostEqual(scan["rows"][0]["dZ32_um"], 70.0)
         self.assertEqual([v["field"] for v in scan["spec_violations"]], ["dZ32_um"])
 
