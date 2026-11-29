@@ -1066,6 +1066,10 @@ class RunCenter(QWidget):
                     self.steps.setCurrentItem(item)
             if report["state"] != "running":
                 rejected = report["disposition"] == "MEASUREMENT_REJECTED"
+                height_rejected = any(
+                    scan.get("spec_verdict") == "out_of_spec"
+                    for scan in report.get("height_scans", {}).values()
+                )
                 self.result_label.setText(
                     "任务："
                     + names.get(report["state"], report["state"])
@@ -1085,6 +1089,8 @@ class RunCenter(QWidget):
                 message = report.get("error", {}).get("message", "")
                 if rejected:
                     kind, title = "bad", "角度不合格"
+                elif report["state"] == "complete" and height_rejected:
+                    kind, title = "bad", "测量完成 · 高差超规格"
                 elif report["state"] == "complete":
                     kind, title = "ok", "任务完成" + (" · 角度已测量" if result else "")
                 elif report["state"] == "stopped":

@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 from .recipes import RecipesPage as VersionPage
 from .recipe_tools import RecipeTools
+from zen_heights import PEAK_QUALITY_FIELDS
 from ..widgets import label, hbox
 from .. import theme
 from zen_steps import (
@@ -379,6 +380,11 @@ class RecipesPage(RecipeTools, VersionPage):
             self._entry("步骤名称", n, "label")
             for key, title, typ, default in CATALOG[kind][2]:
                 if kind in ("measure_angle", "measure_heights") and p.get("scan_mode", "af") != "zstack" and key in ("interval_um", "roi_area_px", "zstack_xy_registration"):
+                    continue
+                if kind == "measure_heights" and (
+                    (p.get("scan_mode", "af") != "zstack" and key in PEAK_QUALITY_FIELDS)
+                    or (p.get("surface_count", 3) == 2 and key.startswith("dz32_"))
+                ):
                     continue
                 if kind == "measure_heights" and p.get("xy_mode", "motorized") == "current" and key in ("prescan_half_um", "prescan_timeout_s", "max_prediction_residual_um"):
                     continue

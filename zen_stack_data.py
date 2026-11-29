@@ -105,6 +105,42 @@ def roi_block_side(roi_area_px):
     return max(1, int(round(int(round(area)) ** 0.5)))
 
 
+def _peak_quality(signal, peak_index, peak, policy):
+    competitor = np.maximum(signal[0], signal[-1])
+    tail_count = np.zeros(len(peak), dtype=np.int64)
+    tail_energy = np.zeros_like(peak)
+    tail = 0.25 * peak
+    plateau_start = np.zeros(len(peak), dtype=np.int64)
+    rose_into_plateau = np.zeros(len(peak), dtype=bool)
+    for i in range(1, len(signal)):
+        prev, current = signal[i - 1], signal[i]
+        quiet = (prev <= tail) & (current <= tail)
+        tail_count += quiet
+        tail_energy += np.where(quiet, (current - prev) ** 2, 0)
+        separated = (i - 1 < peak_index - 1) | (plateau_start > peak_index + 1)
+        local_max = rose_into_plateau & (current < prev) & separated
+        competitor = np.maximum(competitor, np.where(local_max, prev, 0))
+        changed = current != prev
+        plateau_start[changed] = i
+        rose_into_plateau[changed] = current[changed] > prev[changed]
+    prominence = peak - competitor
+    noise = np.maximum(1, np.sqrt(tail_energy / (2 * np.maximum(1, tail_count))))
+    snr = prominence / noise
+    index = np.arange(len(peak))
+    neighbours = np.maximum(
+        signal[np.maximum(peak_index - 1, 0), index],
+        signal[np.minimum(peak_index + 1, len(signal) - 1), index],
+    )
+    flat = policy["reject_flat_top"] & (neighbours >= peak)
+    reason = np.select(
+        [flat, prominence < np.maximum(policy["min_prominence"], policy["min_prominence_fraction"] * peak),
+         snr < policy["min_snr"]],
+        ["flat_top", "low_prominence", "low_snr"],
+        default="",
+    )
+    return prominence, snr, tail_count, reason
+
+
 def normalize_xy_registration(value):
     if value is None:
         return None
@@ -143,6 +179,7 @@ def fit_zstack_gaussian(
     stage_xy_um=(None, None),
     xy_registration=None,
     estimate_image_center=False,
+    peak_quality=None,
 ):
     """Per-ROI axial Gaussian peak Z fitting with pixel-calibrated XY offsets.
 
@@ -245,6 +282,10 @@ def fit_zstack_gaussian(
     roi_indices = np.arange(n_rois)
     peak_signal = shifted[peak_idx, roi_indices]
     peak_raw = profiles[peak_idx, roi_indices]
+    if peak_quality is not None:
+        prominence, snr, tail_count, quality_reason = _peak_quality(
+            shifted, peak_idx, peak_signal, peak_quality
+        )
 
     # Parabolic log-Gaussian refinement around the discrete peak; weighted 5-point
     # log-Gaussian least squares when 5 interior planes are positive.
@@ -278,6 +319,8 @@ def fit_zstack_gaussian(
             & (peak_idx < n_planes - 2)
             & (peak_signal > 0)
         )
+        if peak_quality is not None:
+            wide &= quality_reason == ""
         if np.any(wide):
             w_rois = np.flatnonzero(wide)
             offsets = np.arange(-2, 3)[:, None]
@@ -313,6 +356,13 @@ def fit_zstack_gaussian(
     peak_z = np.where(in_bracket, peak_z, z1)
     sigma_um = np.where(in_bracket, np.sqrt(-0.5 / safe_a2), 0.0)
     valid = in_bracket & (peak_z >= z_min) & (peak_z <= z_max)
+    if peak_quality is not None:
+        reason = np.where(quality_reason != "", quality_reason, np.where(valid, "", "invalid_fit"))
+        valid &= reason == ""
+        if np.count_nonzero(valid) < peak_quality["min_valid_roi_fraction"] * n_rois:
+            rejected, counts = np.unique(reason[~valid], return_counts=True)
+            summary = "，".join(f"{label} {count}" for label, count in zip(rejected, counts))
+            raise ValueError(f"Z-stack 峰值质检失败：有效 ROI {np.count_nonzero(valid)}/{n_rois}（{summary}）")
 
     if not np.any(valid):
         raise ValueError("Z-stack 高斯拟合未找到有效峰值平面（信号平坦或峰值位于边界层）")
@@ -356,6 +406,13 @@ def fit_zstack_gaussian(
                 valid=bool(valid[i]),
             )
         )
+        if peak_quality is not None:
+            rois[-1].update(
+                peak_prominence=float(prominence[i]),
+                peak_snr=float(snr[i]),
+                noise_tail_pairs=int(tail_count[i]),
+                invalid_reason=str(reason[i]),
+            )
 
     valid_xyz = np.column_stack(
         (
@@ -386,6 +443,7 @@ def fit_zstack_gaussian(
         max_z_um=float(np.max(valid_z)),
         roi_count=int(n_rois),
         valid_roi_count=int(np.count_nonzero(valid)),
+        peak_quality=peak_quality,
         rois=rois,
         valid_xyz_um=valid_xyz,
         height_map_um=height_map,
@@ -435,6 +493,10 @@ def save_gaussian_result(folder, fit_result, *, pixels=None, z_um=None):
         "peak_intensity",
         "baseline_intensity",
         "gaussian_sigma_um",
+        "peak_prominence",
+        "peak_snr",
+        "noise_tail_pairs",
+        "invalid_reason",
         "valid",
     ]
     csv_target = folder / "roi_gaussian.csv"

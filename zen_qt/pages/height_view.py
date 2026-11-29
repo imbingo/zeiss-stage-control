@@ -76,6 +76,7 @@ class HeightView(QWidget):
             "dZ21_um": "Z2−Z1 · µm",
             "dZ32_um": "Z3−Z2 · µm",
             "status": "状态",
+            "spec_verdict": "高差判定",
         }
         names = {
             "running": "采集中",
@@ -83,6 +84,12 @@ class HeightView(QWidget):
             "stopped": "已停止",
             "complete": "已完成",
             "invalid_order": "面顺序异常",
+            "out_of_spec": "高差超规格",
+        }
+        verdict_names = {
+            "pass": "符合规格",
+            "out_of_spec": "超规格",
+            "not_configured": "未设置规格",
         }
         rows = sorted(scan["rows"], key=lambda r: r["point_no"])
         self.table.setColumnCount(len(fields))
@@ -99,6 +106,8 @@ class HeightView(QWidget):
                     else (
                         names.get(value, value)
                         if key == "status"
+                        else verdict_names.get(value, value)
+                        if key == "spec_verdict"
                         else f"{value:.3f}" if key != "point_no" else str(value)
                     )
                 )
@@ -121,10 +130,16 @@ class HeightView(QWidget):
             and scan["state"] == "failed"
         ):
             state = "数据已采齐，结束定位未完成"
-        done = sum(r["status"] == "complete" for r in rows)
+        done = sum(r["status"] in ("complete", "out_of_spec") for r in rows)
+        verdict = {
+            "pass": "高差符合规格",
+            "out_of_spec": f"高差超规格（{len(scan.get('spec_violations', []))} 项）",
+            "pending": "高差未完成判定",
+        }.get(scan.get("spec_verdict"), "未设置高差规格")
         self.summary.setText(
             ("离线演示 · 非现场数据\n" if scan["simulated"] else "")
             + f"{state} · 完成 {done} 点 · {scan['surface_count']} 面"
+            + f" · {verdict}"
             + (" · XY 未自动核验" if not scan["xy_verified"] else "")
             + ("\n" + scan["error"] if scan.get("error") else "")
         )
