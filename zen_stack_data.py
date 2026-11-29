@@ -140,6 +140,7 @@ def fit_zstack_gaussian(
     roi_area_px=100,
     stage_xy_um=(None, None),
     xy_registration=None,
+    estimate_image_center=False,
 ):
     """Per-ROI axial Gaussian peak Z fitting with pixel-calibrated XY offsets.
 
@@ -315,7 +316,7 @@ def fit_zstack_gaussian(
         raise ValueError("Z-stack 高斯拟合未找到有效峰值平面（信号平坦或峰值位于边界层）")
 
     valid_z = peak_z[valid]
-    if has_stage_xy and np.count_nonzero(valid) >= 3:
+    if (has_stage_xy or estimate_image_center) and np.count_nonzero(valid) >= 3:
         # Evaluate Z at image center (dx=0, dy=0) via local plane fit when 2D span exists,
         # falling back to median of valid ROI peak Zs for 1D/single-ROI geometry.
         vx = dx_um[valid]
@@ -762,4 +763,3 @@ def export_stack(stack, destination, *, roi_area_px=None, stage_xy_um=(None, Non
         if temporary.exists():
             shutil.rmtree(temporary)
     return destination
-

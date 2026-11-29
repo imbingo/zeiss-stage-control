@@ -308,7 +308,28 @@ class StackDataTests(unittest.TestCase):
             np.load(out_dir / "roi_xyz_um.npy", allow_pickle=False).shape, (4, 3)
         )
 
+    def test_unregistered_center_z_uses_local_plane_with_uneven_roi_coverage(self):
+        from zen_stack_data import fit_zstack_gaussian
+
+        z = np.arange(91.0, 110.0)
+        y, x = np.indices((5, 5), dtype=float)
+        true_z = 100 + 0.8 * (x - 2) + 0.2 * (y - 2)
+        stack = (500 + 40000 * np.exp(-0.5 * ((z[:, None, None] - true_z) / 1.2) ** 2)).astype(np.uint16)
+        stack[:, :, :3] = 500
+        result = fit_zstack_gaussian(
+            stack, z, scale_x_um=1, scale_y_um=1, roi_area_px=1, estimate_image_center=True,
+        )
+        self.assertEqual(result["xy_coordinate_system"], "image_relative")
+        self.assertEqual(result["valid_roi_count"], 10)
+        self.assertAlmostEqual(result["z_um"], 100, delta=0.03)
+        self.assertGreater(result["median_z_um"], 101)
+
+        stack[:, :, 3] = 500
+        result = fit_zstack_gaussian(
+            stack, z, scale_x_um=1, scale_y_um=1, roi_area_px=1, estimate_image_center=True,
+        )
+        self.assertEqual(result["z_um"], result["median_z_um"])
+
 
 if __name__ == "__main__":
     unittest.main()
-

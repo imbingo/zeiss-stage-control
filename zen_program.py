@@ -220,6 +220,7 @@ class ProgramDevice:
         *,
         use_stage_xy=True,
         xy_registration=None,
+        estimate_image_center=False,
     ):
         import numpy as np
         from zen_stack_data import (
@@ -300,6 +301,7 @@ class ProgramDevice:
             roi_area_px=roi_area_px,
             stage_xy_um=stage_xy_um,
             xy_registration=xy_registration,
+            estimate_image_center=estimate_image_center,
         )
         peak_z_um = float(fit_result["z_um"])
         if not min(first, last) <= peak_z_um <= max(first, last):
@@ -582,6 +584,7 @@ def execute_program(w, plan, output, session, preflight):
                             (out_folder, rec_folder),
                             use_stage_xy=registration is not None,
                             xy_registration=registration,
+                            estimate_image_center=True,
                         )
                         af_elapsed = monotonic() - started_af
                         xy, _ = device.position()
