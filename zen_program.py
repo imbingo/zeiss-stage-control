@@ -343,6 +343,7 @@ class ProgramDevice:
                     "complete": True,
                     "gaussian_fit": {
                         "z_um": peak_z_um,
+                        "center_z_method": fit_result["center_z_method"],
                         "median_z_um": fit_result["median_z_um"],
                         "roi_area_px": fit_result["roi_area_px"],
                         "roi_side_px": fit_result["roi_side_px"],
@@ -613,6 +614,7 @@ def execute_program(w, plan, output, session, preflight):
                             "roi_count": fit_res["roi_count"],
                             "valid_roi_count": fit_res["valid_roi_count"],
                             "median_z_um": fit_res["median_z_um"],
+                            "center_z_method": fit_res["center_z_method"],
                             "roi_xy_coordinate_system": fit_res["xy_coordinate_system"],
                         }
                         report.setdefault("stacks", []).append(
@@ -624,6 +626,7 @@ def execute_program(w, plan, output, session, preflight):
                                 "roi_area_px": fit_res["roi_area_px"],
                                 "valid_roi_count": fit_res["valid_roi_count"],
                                 "z_um": z_um,
+                                "center_z_method": fit_res["center_z_method"],
                             }
                         )
                     else:

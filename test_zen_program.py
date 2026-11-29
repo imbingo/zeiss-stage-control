@@ -541,6 +541,8 @@ class PredictiveProgramTests(unittest.TestCase):
         folder = Path(r["measurements"][0]["stack_directory"])
         fit_meta = json.loads((folder / "gaussian_fit.json").read_text(encoding="utf-8"))
         self.assertEqual(fit_meta["xy_coordinate_system"], "image_relative")
+        self.assertEqual(fit_meta["center_z_method"], "image_center_plane")
+        self.assertEqual(r["measurements"][0]["center_z_method"], "image_center_plane")
         self.assertIsNone(fit_meta["stage_x_um"])
         self.assertIsNone(fit_meta["stage_y_um"])
 

@@ -318,18 +318,18 @@ def fit_zstack_gaussian(
         raise ValueError("Z-stack 高斯拟合未找到有效峰值平面（信号平坦或峰值位于边界层）")
 
     valid_z = peak_z[valid]
-    if (has_stage_xy or estimate_image_center) and np.count_nonzero(valid) >= 3:
-        # Evaluate Z at image center (dx=0, dy=0) via local plane fit when 2D span exists,
-        # falling back to median of valid ROI peak Zs for 1D/single-ROI geometry.
+    median_z_um = float(np.median(valid_z))
+    center_z_um = median_z_um
+    center_z_method = "roi_median"
+    if (has_stage_xy or estimate_image_center) and valid_z.size >= 3:
         vx = dx_um[valid]
         vy = dy_um[valid]
-        design = np.column_stack((vx, vy, np.ones(vx.size)))
-        coeffs, _, rank, _ = np.linalg.lstsq(design, valid_z, rcond=None)
-        center_z_um = float(coeffs[2]) if rank == 3 and isfinite(coeffs[2]) else float(np.median(valid_z))
-    else:
-        center_z_um = float(np.median(valid_z))
-    if not z_min <= center_z_um <= z_max:
-        center_z_um = float(np.median(valid_z))
+        if vx.min() <= 0 <= vx.max() and vy.min() <= 0 <= vy.max():
+            design = np.column_stack((vx, vy, np.ones(vx.size)))
+            coeffs, _, rank, _ = np.linalg.lstsq(design, valid_z, rcond=None)
+            if rank == 3 and z_min <= coeffs[2] <= z_max:
+                center_z_um = float(coeffs[2])
+                center_z_method = "image_center_plane"
 
     rois = []
     for i in range(n_rois):
@@ -379,7 +379,8 @@ def fit_zstack_gaussian(
         xy_coordinate_system=xy_coordinate_system,
         xy_registration=registration,
         z_um=float(center_z_um),
-        median_z_um=float(np.median(valid_z)),
+        center_z_method=center_z_method,
+        median_z_um=median_z_um,
         mean_z_um=float(np.mean(valid_z)),
         min_z_um=float(np.min(valid_z)),
         max_z_um=float(np.max(valid_z)),
