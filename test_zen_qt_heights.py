@@ -213,7 +213,8 @@ class HeightUiTests(unittest.TestCase):
         with patch("zen_qt.pages.height_view.QDesktopServices.openUrl", return_value=True) as open_url:
             self.assertFalse(c.failed_stack.isHidden())
             c.failed_stack.click()
-            self.assertEqual(open_url.call_args.args[0].toLocalFile(), failure["directories"][0])
+            opened_folder = Path(open_url.call_args.args[0].toLocalFile())
+            self.assertTrue(opened_folder.samefile(failure["directories"][0]))
             self.w.navigate("records")
             records = self.w.pages["records"]
             records.table.selectRow(0)
@@ -264,7 +265,8 @@ class HeightUiTests(unittest.TestCase):
         with patch("zen_qt.pages.height_view.QDesktopServices.openUrl", return_value=True) as open_url:
             self.assertFalse(c.failed_stack.isHidden())
             c.failed_stack.click()
-            self.assertEqual(open_url.call_args.args[0].toLocalFile(), failure["directories"][0])
+            opened_folder = Path(open_url.call_args.args[0].toLocalFile())
+            self.assertTrue(opened_folder.samefile(failure["directories"][0]))
 
     def test_peak_quality_fit_rejection_keeps_importable_raw_stack(self):
         self.n["params"].update(scan_mode="zstack", half_um=3)
