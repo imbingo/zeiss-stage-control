@@ -280,6 +280,25 @@ class StackDataTests(unittest.TestCase):
         self.assertAlmostEqual(b0["x_um"], stage_x - 5.0 * scale_x)
         self.assertAlmostEqual(b0["y_um"], stage_y - 5.0 * scale_y)
 
+        registered = fit_zstack_gaussian(
+            stack,
+            z_um,
+            scale_x_um=scale_x,
+            scale_y_um=scale_y,
+            roi_area_px=100,
+            stage_xy_um=(stage_x, stage_y),
+            xy_registration={
+                "xx": 0, "xy": -1, "yx": -1, "yy": 0,
+                "offset_x_um": 3, "offset_y_um": -7,
+            },
+        )
+        self.assertEqual(registered["xy_coordinate_system"], "stage_calibrated")
+        self.assertAlmostEqual(registered["z_um"], res_block["z_um"])
+        np.testing.assert_allclose(
+            registered["valid_xyz_um"][0],
+            [stage_x + 3 + 5 * scale_y, stage_y - 7 + 5 * scale_x, b0["z_um"]],
+        )
+
         out_dir = self.root / "gaussian_saved"
         save_gaussian_result(out_dir, res_block, pixels=stack, z_um=z_um)
         self.assertTrue((out_dir / "roi_gaussian.csv").is_file())
