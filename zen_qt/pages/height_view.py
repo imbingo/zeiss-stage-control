@@ -1,7 +1,8 @@
 """Shared runtime/archive view for real height scans, never derives missing values."""
 
 from pathlib import Path
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QWidget,
     QComboBox,
@@ -15,6 +16,25 @@ from PySide6.QtWidgets import (
 from ..widgets import vbox, hbox
 from zen_heights import csv_fields
 import shutil
+
+
+class FailedStackButton(QPushButton):
+    def __init__(self):
+        super().__init__("打开拟合失败的原始堆栈", clicked=self.open_folder)
+        self.update_report({})
+
+    def update_report(self, report):
+        failures = report.get("stack_fit_failures", [])
+        failure = failures[-1] if failures else {}
+        self.folders = [Path(folder) for folder in failure.get("directories", [])]
+        self.setText("打开拟合失败的原始堆栈")
+        self.setToolTip(failure.get("error", ""))
+        self.setVisible(bool(self.folders))
+
+    def open_folder(self):
+        folder = next((path for path in self.folders if (path / "stack.xml").is_file()), None)
+        if folder is None or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder.resolve()))):
+            self.setText("原始堆栈目录无法打开")
 
 
 class HeightView(QWidget):

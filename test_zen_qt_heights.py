@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QComboBox, QCheckBox
 from test_zen_qt_smoke import _app, _wait
 from zen_qt.app import WorkbenchWindow
 from test_zen_heights import height_step
+from zen_stack_data import load_stack
 from zen_heights import validate_height_trial
 
 
@@ -150,6 +151,72 @@ class HeightUiTests(unittest.TestCase):
         self.assertEqual(
             c.heights.table.item(0, fields.index("状态")).text(), "部分完成"
         )
+
+    def test_single_point_preview_presents_live_windows_and_requires_confirmations(self):
+        self.w.connect_demo("sequence")
+        self.assertTrue(_wait(lambda: not self.w.workflow.busy))
+        motorized = height_step()["params"]
+        self.n["params"].update(
+            xy_mode="motorized", scan_mode="zstack", half_um=3,
+            points_um=motorized["points_um"], prescan_indices=motorized["prescan_indices"],
+        )
+        self.p.refresh_params()
+        self.assertIn("预扫描 70 至 130 µm · 61 层", self.p.height_windows.text())
+        self.assertIn("精扫描 预测 Z ± 3 µm · 7 层", self.p.height_windows.text())
+        self.p.height_z_edits[0].setText("101")
+        self.assertIn("单点试扫 98 至 104 µm · 7 层", self.p.height_windows.text())
+        self.p.param_edits["interval_um"].setText("2")
+        self.assertIn("单点试扫 98 至 104 µm · 4 层", self.p.height_windows.text())
+        self.p.param_edits["interval_um"].setText("1")
+        self.p.prepare_height_preview()
+        c = self.w.pages["sequence"]
+        plan = c.build_plan()
+        self.assertEqual(len(plan.steps), 1)
+        self.assertEqual(plan.steps[0]["params"]["xy_mode"], "current")
+        self.assertEqual(plan.steps[0]["params"]["points_um"], [])
+        self.assertEqual(plan.recipe_identity["execution_scope"], self.n["step_id"])
+        saved = self.p.library.get(self.p.current_id, self.p.current_rev)
+        self.assertEqual(saved["body"]["program_steps"][0]["params"]["xy_mode"], "motorized")
+        self.assertIn("当前位置单点试扫", c.summary.text())
+        self.w.sample_edit.setText("TRIAL")
+        self.w.operator_edit.setText("E1")
+        c.start()
+        self.assertIn("人工核对装夹", c.status.text())
+        self.assertIn("人工核对实验", c.status.text())
+        c.path_confirm.setChecked(True)
+        c.load_confirm.setChecked(True)
+        c.start()
+        self.assertTrue(_wait(lambda: c.heights.table.rowCount() == 1 and not self.w.workflow.busy))
+        report = self.w.workflow.sequence_report
+        self.assertEqual(report["state"], "complete", report.get("error"))
+        self.assertEqual(self.w.workflow.device.xy, (0.0, 0.0))
+
+    def test_fit_failure_opens_retained_raw_stack_from_run_and_archive(self):
+        self.n["params"].update(scan_mode="zstack", half_um=3)
+        self.n["params"]["surfaces"][0]["z_um"] = 90
+        c = self.run_current()
+        report = self.w.workflow.sequence_report
+        self.assertEqual(report["state"], "failed")
+        failure, = report["stack_fit_failures"]
+        self.assertIn("未找到有效峰值", failure["error"])
+        for directory in failure["directories"]:
+            folder = Path(directory)
+            metadata = json.loads((folder / "stack.json").read_text(encoding="utf-8"))
+            self.assertTrue(metadata["complete"])
+            self.assertIsNone(metadata["gaussian_fit"])
+            self.assertIsNotNone(metadata["fit_error"])
+            self.assertEqual(load_stack(folder / "stack.xml").pixels.shape[0], 7)
+        with patch("zen_qt.pages.height_view.QDesktopServices.openUrl", return_value=True) as open_url:
+            self.assertFalse(c.failed_stack.isHidden())
+            c.failed_stack.click()
+            self.assertEqual(open_url.call_args.args[0].toLocalFile(), failure["directories"][0])
+            self.w.navigate("records")
+            records = self.w.pages["records"]
+            records.table.selectRow(0)
+            _app().processEvents()
+            self.assertFalse(records.failed_stack.isHidden())
+            records.failed_stack.click()
+            self.assertEqual(open_url.call_count, 2)
 
 
 class HeightEvidenceTests(unittest.TestCase):

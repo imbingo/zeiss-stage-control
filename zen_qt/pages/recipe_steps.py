@@ -375,6 +375,7 @@ class RecipesPage(RecipeTools, VersionPage):
             )
         elif kind in CATALOG:
             p = n.setdefault("params", {})
+            window_edits = []
             self.form.addRow("步骤编号", label(n["step_id"], role="muted"))
             self._entry("步骤名称", n, "label")
             for key, title, typ, default in CATALOG[kind][2]:
@@ -405,7 +406,7 @@ class RecipesPage(RecipeTools, VersionPage):
                     self.form.addRow(title,control)
                     continue
                 if typ == "height_faces":
-                    self.height_faces_editor(n)
+                    window_edits.extend(self.height_faces_editor(n))
                     continue
                 if typ == "points":
                     if kind == "measure_heights" and p.get("xy_mode")=="current":continue
@@ -433,9 +434,19 @@ class RecipesPage(RecipeTools, VersionPage):
                     self.form.addRow(title, c)
                 else:
                     e = self._entry(title, p, key, default)
+                    if kind == "measure_heights" and key in ("prescan_half_um", "half_um", "interval_um", "roi_area_px"):
+                        window_edits.append(e)
                     if typ in ("number", "optional"):
                         e.setPlaceholderText("数字，或引用 @步骤编号.z_um")
             if kind == "measure_heights":
+                self.height_windows = label("", role="muted", wrap=True)
+                self.form.addRow("各面扫描窗口", self.height_windows)
+                for edit in window_edits:
+                    edit.textChanged.connect(lambda _: self.update_height_windows(p))
+                self.update_height_windows(p)
+                trial = QPushButton("准备当前位置单点试扫…", clicked=self.prepare_height_preview)
+                trial.setToolTip("仅准备独立试扫，不立即运动；执行前仍需人工确认和预检，不可作为放行依据")
+                self.form.addRow(trial)
                 self.form.addRow(label("逐点 Z1→Z2→Z3，支持 AF 模式或 Z-stack 亮度高斯峰值拟合；各面独立四点预测，只输出实测高度与差值，不扣物料厚度。固定点不调用 XY 运动，无 XY 时不读取 XY。正常完成返回公共安全 Z，异常或停止不自动返回。",wrap=True))
             if kind == "measure_angle":
                 self.form.addRow(QPushButton("读取当前 Z 为初始搜索中心（只读）", clicked=self.teach_initial_z))
@@ -486,6 +497,7 @@ class RecipesPage(RecipeTools, VersionPage):
         from zen_heights import default_surfaces, AF_DEFAULTS
         p=node["params"];faces=p.setdefault("surfaces",default_surfaces())
         self.height_z_edits={}
+        window_edits = []
         table=QTableWidget(p.get("surface_count",3),5)
         table.setHorizontalHeaderLabels(["面","ZEN 实验名称","初始 Z · µm","示教","独立参数"])
         table.verticalHeader().setVisible(False)
@@ -502,7 +514,9 @@ class RecipesPage(RecipeTools, VersionPage):
                 edit.setPlaceholderText("ZEN 名称" if col==1 else "只读示教 / 输入")
                 edit.textChanged.connect(lambda value,f=face,k=key:self._set(f,k,value))
                 table.setCellWidget(index,col,edit)
-                if key=="z_um":self.height_z_edits[index]=edit
+                if key=="z_um":
+                    self.height_z_edits[index]=edit
+                    window_edits.append(edit)
             button=QPushButton("读取",clicked=lambda checked=False,i=index:self.teach_height_z(i))
             button.setToolTip("只读取当前 Z，不运动、不读 XY")
             button.setEnabled(not self._read_only());table.setCellWidget(index,3,button)
@@ -527,7 +541,61 @@ class RecipesPage(RecipeTools, VersionPage):
                         "roi_area_px":"高斯拟合最小区域 · pixel",
                         "timeout_s":"精扫描 / 单点超时 · s",
                     }
-                    self._entry(titles[key],face,key,p.get(key,default))
+                    edit = self._entry(titles[key],face,key,p.get(key,default))
+                    if key in ("prescan_half_um", "half_um", "interval_um", "roi_area_px"):
+                        window_edits.append(edit)
+        return window_edits
+
+    def update_height_windows(self, p):
+        from zen_heights import face_parameters
+        from zen_steps import numeric, validate_zstack_scan
+
+        motorized = p.get("xy_mode", "motorized") == "motorized"
+        zstack = p.get("scan_mode") == "zstack"
+        lines = []
+        for index, face in enumerate(p["surfaces"][:p.get("surface_count", 3)], 1):
+            settings = face_parameters(p, face)
+            phases = [("单点执行", "half_um", True)]
+            if motorized:
+                phases = [("预扫描", "prescan_half_um", True),
+                          ("精扫描", "half_um", False), ("单点试扫", "half_um", True)]
+            windows = []
+            for title, key, use_initial in phases:
+                try:
+                    half = numeric(settings[key], key, positive=True, allow_ref=False)
+                    if use_initial:
+                        center = numeric(face.get("z_um"), "初始 Z", allow_ref=False)
+                        window = f"{center-half:g} 至 {center+half:g} µm"
+                    else:
+                        window = f"预测 Z ± {half:g} µm"
+                    if zstack:
+                        half, interval, _ = validate_zstack_scan(
+                            half, settings["interval_um"], settings["roi_area_px"]
+                        )
+                        count = round(2 * half / interval) + 1
+                        window += f" · {count} 层"
+                except (TypeError, ValueError) as error:
+                    window = str(error)
+                windows.append(f"{title} {window}")
+            lines.append(f"Z{index}：" + "；".join(windows))
+        self.height_windows.setText("\n".join(lines))
+
+    def prepare_height_preview(self):
+        if self.app.action_busy():
+            self.validation_hint.setText("设备任务正在执行，请等待结束或停止后测试。")
+            return
+        if self._dirty and not self.save_new_version():
+            return
+        node = self._find_step(self._selected_step_id)
+        if not node or node["kind"] != "measure_heights":
+            return
+        workflow = self.app.workflow
+        self.app.pages["sequence"].select_recipe(
+            self.current_id, self.current_rev,
+            mode="simulation" if workflow and workflow.simulated else "engineering",
+            step=node["step_id"], height_preview=True,
+        )
+        self.app.navigate("sequence")
 
     def set_height_override(self,params,face,enabled):
         from zen_heights import AF_DEFAULTS
