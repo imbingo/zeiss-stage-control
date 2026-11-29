@@ -421,13 +421,25 @@ def save_gaussian_result(folder, fit_result, *, pixels=None, z_um=None):
 
 
 
-def _read_planes(specs, size, scale, source, z_source, digest):
-    if not 2 <= len(specs) <= 4096:
+def _check_stack_read_budget(pixel_bytes):
+    if pixel_bytes * 2 > MAX_BYTES:
+        raise ValueError("堆栈工作内存超过 512 MiB 上限")
+
+
+def validate_stack_import_metadata(z, scale, pixel_bytes=0):
+    if not 2 <= len(z) <= 4096:
         raise ValueError("需要 2 至 4096 个完整 Z 平面")
-    z = np.array([s["z_um"] for s in specs], dtype=np.float64)
+    if not all(isfinite(v) and v > 0 for v in scale):
+        raise ValueError("尺寸或像素标定无效")
     dz = np.diff(z)
     if not np.isfinite(z).all() or not ((dz > 0).all() or (dz < 0).all()):
         raise ValueError("逐层 Z 必须严格递增或递减，不能重复或混序")
+    _check_stack_read_budget(pixel_bytes)
+
+
+def _read_planes(specs, size, scale, source, z_source, digest):
+    z = np.array([s["z_um"] for s in specs], dtype=np.float64)
+    validate_stack_import_metadata(z, scale)
     pixels, dtype, seen, hashes, count = [], None, set(), {}, 0
     signatures = {}
 
@@ -461,8 +473,7 @@ def _read_planes(specs, size, scale, source, z_source, digest):
             dtype = page.dtype
             count += int(np.prod(size)) * dtype.itemsize
             # Reserve room for the final contiguous array as well as individual planes.
-            if count * 2 > MAX_BYTES:
-                raise ValueError("堆栈工作内存超过 512 MiB 上限")
+            _check_stack_read_budget(count)
             pixels.append(page.asarray())
         spec["sha256"] = hashes[path]
     if any(signature(path) != initial for path, initial in signatures.items()):
@@ -618,17 +629,17 @@ def load_stack(path, *, channel=0, timepoint=0, image_index=0):
         raise ValueError(
             "尚不支持此 XML 格式；支持 OME-XML 和工作站堆栈清单。实验配置不能代替采集元数据"
         )
-    if min(size) < 1 or not all(v > 0 for v in scale):
+    if min(size) < 1:
         raise ValueError("尺寸或像素标定无效")
     return _read_planes(specs, size, scale, path, z_source, digest)
 
 
-def write_stack_xml(path, planes, *, width, height, scale_x_um, scale_y_um, z_source):
-    """Write app-owned schema, not a claimed ZEISS export format; inputs already verified."""
+def write_stack_xml(path, planes, *, width, height, scale_x_um, scale_y_um, z_source, complete=True):
+    """Write app-owned schema; incomplete captures are diagnostic only."""
     root = ET.Element(
         "ZenSurfaceStack",
         version="1",
-        complete="true",
+        complete="true" if complete else "false",
         count=str(len(planes)),
         width=str(width),
         height=str(height),
@@ -720,4 +731,3 @@ def export_stack(stack, destination, *, roi_area_px=None, stage_xy_um=(None, Non
         if temporary.exists():
             shutil.rmtree(temporary)
     return destination
-

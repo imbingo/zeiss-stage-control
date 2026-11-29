@@ -223,6 +223,7 @@ class ProgramDevice:
         from zen_stack_data import (
             fit_zstack_gaussian,
             save_gaussian_result,
+            validate_stack_import_metadata,
             write_stack_xml,
         )
 
@@ -289,6 +290,15 @@ class ProgramDevice:
             )
         pixels_zyx = np.stack(arrays)
         z_um_arr = np.asarray(z_list, dtype=np.float64)
+        scale_um = (geometry.scale_x_m * 1e6, geometry.scale_y_m * 1e6)
+        stack_validation_error = None
+        try:
+            validate_stack_import_metadata(z_um_arr, scale_um, pixels_zyx.nbytes)
+        except ValueError as error:
+            stack_validation_error = str(error)
+        stack_meta = {"axes": "ZYX", "planes": planes_meta, "complete": stack_validation_error is None}
+        if stack_validation_error is not None:
+            stack_meta["stack_validation_error"] = stack_validation_error
         stage_xy_um = (xy[0] * 1e6, xy[1] * 1e6) if xy is not None else (None, None)
         fit_error = None
         try:
@@ -327,13 +337,14 @@ class ProgramDevice:
                     ],
                     width=geometry.width,
                     height=geometry.height,
-                    scale_x_um=geometry.scale_x_m * 1e6,
-                    scale_y_um=geometry.scale_y_m * 1e6,
+                    scale_x_um=scale_um[0],
+                    scale_y_um=scale_um[1],
                     z_source=z_source,
+                    complete=stack_meta["complete"],
                 )
             if fit_error is not None:
                 write_json(folder / "stack.json", {
-                    "axes": "ZYX", "planes": planes_meta, "complete": True,
+                    **stack_meta,
                     "gaussian_fit": None, "fit_error": str(fit_error),
                 })
                 continue
@@ -343,9 +354,7 @@ class ProgramDevice:
             write_json(
                 folder / "stack.json",
                 {
-                    "axes": "ZYX",
-                    "planes": planes_meta,
-                    "complete": True,
+                    **stack_meta,
                     "gaussian_fit": {
                         "z_um": peak_z_um,
                         "median_z_um": fit_result["median_z_um"],
@@ -363,6 +372,7 @@ class ProgramDevice:
                 "output_name": output_name,
                 "directories": [str(folder) for folder in folders],
                 "error": str(fit_error),
+                "stack_validation_error": stack_validation_error,
             })
             raise fit_error
         self.log[-1].update(

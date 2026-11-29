@@ -1,6 +1,7 @@
 """Multi-face editing, guarded Z teaching and actual runtime/archive display."""
 
 import tempfile, unittest, json
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 from PySide6.QtWidgets import QComboBox, QCheckBox
@@ -96,7 +97,7 @@ class HeightUiTests(unittest.TestCase):
         self.assertEqual(self.n["params"]["surfaces"][1]["z_um"], 50)
         self.assertEqual(self.w.workflow.device.z_moves, [])
 
-    def run_current(self, fault=False):
+    def run_current(self, fault=False, capture_transform=None):
         self.w.set_xy_mode("no_xy")
         self.w.connect_demo("sequence")
         self.assertTrue(_wait(lambda: not self.w.workflow.busy))
@@ -109,6 +110,9 @@ class HeightUiTests(unittest.TestCase):
                 return original(timeout)
 
             self.w.workflow.device.autofocus = fail
+        if capture_transform is not None:
+            capture = self.w.workflow.device.capture_stack
+            self.w.workflow.device.capture_stack = lambda *args: capture_transform(capture(*args))
         self.assertTrue(self.p.save_new_version())
         c = self.w.pages["sequence"]
         c.select_recipe(self.p.current_id, self.p.current_rev, mode="simulation")
@@ -231,6 +235,54 @@ class HeightUiTests(unittest.TestCase):
         records.search.clear()
         self.assertEqual(records._selected_run()["run_id"], first["run_id"])
         self.assertFalse(records.failed_stack.isHidden())
+
+    def test_repeated_z_keeps_diagnostic_stack_but_not_complete_manifest(self):
+        self.n["params"].update(scan_mode="zstack", half_um=3)
+        self.p._body["common_params"]["z_tolerance_um"] = 1
+
+        def repeat_z(frames):
+            frames = list(frames)
+            z = (frames[2].xyz_m[2] + frames[3].xyz_m[2]) / 2
+            for index in (2, 3):
+                frames[index] = replace(frames[index], xyz_m=(*frames[index].xyz_m[:2], z))
+            return frames
+
+        c = self.run_current(capture_transform=repeat_z)
+        report = self.w.workflow.sequence_report
+        self.assertEqual(report["state"], "failed")
+        failure, = report["stack_fit_failures"]
+        self.assertIn("不能重复或混序", failure["stack_validation_error"])
+        for directory in failure["directories"]:
+            folder = Path(directory)
+            metadata = json.loads((folder / "stack.json").read_text(encoding="utf-8"))
+            self.assertFalse(metadata["complete"])
+            self.assertEqual(metadata["stack_validation_error"], failure["stack_validation_error"])
+            self.assertEqual(len(list(folder.glob("z_*.tif"))), 7)
+            self.assertEqual(metadata["planes"][2]["z_m"], metadata["planes"][3]["z_m"])
+            with self.assertRaisesRegex(ValueError, "不是受支持的完整堆栈清单"):
+                load_stack(folder / "stack.xml")
+        with patch("zen_qt.pages.height_view.QDesktopServices.openUrl", return_value=True) as open_url:
+            self.assertFalse(c.failed_stack.isHidden())
+            c.failed_stack.click()
+            self.assertEqual(open_url.call_args.args[0].toLocalFile(), failure["directories"][0])
+
+    def test_peak_quality_fit_rejection_keeps_importable_raw_stack(self):
+        self.n["params"].update(scan_mode="zstack", half_um=3)
+        rejection = "Z-stack 峰值质检失败：有效 ROI 1/117（low_prominence 116）"
+        with patch("zen_stack_data.fit_zstack_gaussian", side_effect=ValueError(rejection)):
+            c = self.run_current()
+        report = self.w.workflow.sequence_report
+        self.assertEqual(report["state"], "failed")
+        failure, = report["stack_fit_failures"]
+        self.assertEqual(failure["error"], rejection)
+        self.assertIsNone(failure["stack_validation_error"])
+        self.assertFalse(c.failed_stack.isHidden())
+        for directory in failure["directories"]:
+            folder = Path(directory)
+            metadata = json.loads((folder / "stack.json").read_text(encoding="utf-8"))
+            self.assertTrue(metadata["complete"])
+            self.assertEqual(metadata["fit_error"], rejection)
+            self.assertEqual(load_stack(folder / "stack.xml").pixels.shape[0], 7)
 
 
 class HeightEvidenceTests(unittest.TestCase):
