@@ -308,6 +308,16 @@ class StackDataTests(unittest.TestCase):
             np.load(out_dir / "roi_xyz_um.npy", allow_pickle=False).shape, (4, 3)
         )
 
+    def test_optional_registration_offsets_accept_blanks(self):
+        from zen_stack_data import normalize_xy_registration
+
+        mapping = {"xx": 0, "xy": 1, "yx": -1, "yy": 0, "offset_x_um": "  ", "offset_y_um": None}
+        normalized = normalize_xy_registration(mapping)
+        self.assertEqual(normalized["offset_x_um"], 0.0)
+        self.assertEqual(normalized["offset_y_um"], 0.0)
+        with self.assertRaisesRegex(ValueError, "xx"):
+            normalize_xy_registration({**mapping, "xx": ""})
+
     def test_unregistered_center_z_uses_local_plane_with_uneven_roi_coverage(self):
         from zen_stack_data import fit_zstack_gaussian
 

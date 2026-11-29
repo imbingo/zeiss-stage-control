@@ -115,6 +115,8 @@ def normalize_xy_registration(value):
     result = {}
     for key in matrix + offsets:
         raw = value.get(key, 0)
+        if key in offsets and (raw is None or (isinstance(raw, str) and not raw.strip())):
+            raw = 0
         try:
             number = float(raw) if not isinstance(raw, bool) else float("nan")
         except (TypeError, ValueError, OverflowError):
