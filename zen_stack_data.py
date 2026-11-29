@@ -110,14 +110,19 @@ def _peak_quality(signal, peak_index, peak, policy):
     tail_count = np.zeros(len(peak), dtype=np.int64)
     tail_energy = np.zeros_like(peak)
     tail = 0.25 * peak
+    plateau_start = np.zeros(len(peak), dtype=np.int64)
+    rose_into_plateau = np.zeros(len(peak), dtype=bool)
     for i in range(1, len(signal)):
         prev, current = signal[i - 1], signal[i]
         quiet = (prev <= tail) & (current <= tail)
         tail_count += quiet
         tail_energy += np.where(quiet, (current - prev) ** 2, 0)
-        if i < len(signal) - 1:
-            local_max = (abs(i - peak_index) > 1) & (current >= prev) & (current >= signal[i + 1])
-            competitor = np.maximum(competitor, np.where(local_max, current, 0))
+        separated = (i - 1 < peak_index - 1) | (plateau_start > peak_index + 1)
+        local_max = rose_into_plateau & (current < prev) & separated
+        competitor = np.maximum(competitor, np.where(local_max, prev, 0))
+        changed = current != prev
+        plateau_start[changed] = i
+        rose_into_plateau[changed] = current[changed] > prev[changed]
     prominence = peak - competitor
     noise = np.maximum(1, np.sqrt(tail_energy / (2 * np.maximum(1, tail_count))))
     snr = prominence / noise

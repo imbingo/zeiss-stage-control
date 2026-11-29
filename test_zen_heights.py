@@ -411,10 +411,14 @@ class HeightTests(unittest.TestCase):
             ([1000, 1000, 1001, 1000, 1000], "low_prominence"),
             ([100, 180, 255, 255, 100], "flat_top"),
             ([100, 255, 100, 248, 100], "low_prominence"),
+            ([100, 140, 245, 245, 140, 100, 140, 255, 140, 100], "low_prominence"),
         ):
             with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, token):
                 fit(profile)
         self.assertAlmostEqual(fit([100, 140, 190, 255, 190, 140, 100])["z_um"], 3)
+        shoulders = fit([100, 140, 245, 245, 255, 245, 245, 140, 100])
+        self.assertAlmostEqual(shoulders["z_um"], 4)
+        self.assertEqual(shoulders["rois"][0]["peak_prominence"], 155)
         with self.assertRaisesRegex(ValueError, "low_snr"):
             fit([100, 120, 130, 200, 130, 123, 100], min_snr=8)
         self.assertTrue(fit([100, 180, 255, 255, 100], reject_flat_top=False)["rois"][0]["valid"])
