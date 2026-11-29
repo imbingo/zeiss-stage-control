@@ -81,6 +81,7 @@ CATALOG = {
             ("half_um", "精扫描 / 固定半范围 · µm", "positive", 5),
             ("interval_um", "Z-stack 层间距 · µm", "positive", 1),
             ("roi_area_px", "高斯拟合最小区域 · pixel", "positive", 100),
+            ("zstack_xy_registration", "图像到设备 XY 配准", "xy_registration", None),
             ("timeout_s", "精扫描 / 固定每点超时 · s", "positive", 30),
             ("points_um", "有序 XY / 可选预期 Z · µm", "points", []),
         ],
@@ -458,8 +459,13 @@ def validate_program(body, identity=None, scope=None):
                         if mode == "zstack":
                             validate_zstack_scan(p["prescan_half_um"], p["interval_um"], p["roi_area_px"], "预扫描 ")
                     if mode == "zstack":
+                        from zen_stack_data import normalize_xy_registration
+
                         _, p["interval_um"], p["roi_area_px"] = validate_zstack_scan(
                             p["half_um"], p["interval_um"], p["roi_area_px"], "测角 "
+                        )
+                        p["zstack_xy_registration"] = normalize_xy_registration(
+                            p["zstack_xy_registration"]
                         )
                 except (KeyError, TypeError, ValueError) as e:
                     errors.append(sid + "：" + str(e))

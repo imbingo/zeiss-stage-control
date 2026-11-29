@@ -3,6 +3,7 @@
 import tempfile, unittest
 from pathlib import Path
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QCheckBox
 from test_zen_qt_smoke import _app, _wait
 from zen_qt.app import WorkbenchWindow
 from zen_steps import make_step
@@ -144,12 +145,19 @@ class ProgramUiTests(unittest.TestCase):
         self.p.refresh_params()
         self.assertNotIn("interval_um", self.p.param_edits)
         self.assertNotIn("roi_area_px", self.p.param_edits)
+        self.assertIsNone(self.p.findChild(QCheckBox, "zstack_xy_registration"))
         step["params"]["scan_mode"] = "zstack"
         self.p.refresh_params()
         self.assertIn("interval_um", self.p.param_edits)
         self.assertIn("roi_area_px", self.p.param_edits)
         self.p.param_edits["interval_um"].setText("1.0")
         self.p.param_edits["roi_area_px"].setText("100")
+        enable = self.p.findChild(QCheckBox, "zstack_xy_registration")
+        self.assertFalse(enable.isChecked())
+        enable.setChecked(True)
+        _wait(lambda: "xx" in self.p.param_edits)
+        for field, value in {"xx": 0, "xy": -1, "yx": 1, "yy": 0, "offset_x_um": 3}.items():
+            self.p.param_edits[field].setText(str(value))
         self.p.mark_dirty()
         self.assertTrue(self.p.save_new_version())
         self.select()
@@ -157,4 +165,8 @@ class ProgramUiTests(unittest.TestCase):
         self.assertEqual(plan.steps[0]["params"]["scan_mode"], "zstack")
         self.assertEqual(plan.steps[0]["params"]["interval_um"], 1.0)
         self.assertEqual(plan.steps[0]["params"]["roi_area_px"], 100)
+        self.assertEqual(plan.steps[0]["params"]["zstack_xy_registration"], {
+            "xx": 0.0, "xy": -1.0, "yx": 1.0, "yy": 0.0,
+            "offset_x_um": 3.0, "offset_y_um": 0.0,
+        })
 
