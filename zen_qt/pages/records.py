@@ -325,6 +325,7 @@ class RecordsPage(QWidget):
                     item.setForeground(self._color(theme.WARN))
                 self.table.setItem(row, col, item)
         self._populate_runs = runs
+        self._show_detail()
 
     def _color(self, hex_color):
         from PySide6.QtGui import QColor

@@ -218,6 +218,20 @@ class HeightUiTests(unittest.TestCase):
             records.failed_stack.click()
             self.assertEqual(open_url.call_count, 2)
 
+        first = records.runs[0]
+        second = {
+            **first, "run_id": "different-run", "session": {"sample": "OTHER"},
+            "sequence": {**first["sequence"], "stack_fit_failures": []},
+        }
+        records.runs.append(second)
+        records.search.setText("OTHER")
+        self.assertEqual(records._selected_run()["run_id"], second["run_id"])
+        self.assertTrue(records.failed_stack.isHidden())
+        self.assertEqual(records.failed_stack.folders, [])
+        records.search.clear()
+        self.assertEqual(records._selected_run()["run_id"], first["run_id"])
+        self.assertFalse(records.failed_stack.isHidden())
+
 
 class HeightEvidenceTests(unittest.TestCase):
     def test_incomplete_empty_missing_fingerprint_or_loop_trial_cannot_release(self):
