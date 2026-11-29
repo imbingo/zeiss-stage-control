@@ -202,7 +202,7 @@ class HeightUiTests(unittest.TestCase):
         report = self.w.workflow.sequence_report
         self.assertEqual(report["state"], "failed")
         failure, = report["stack_fit_failures"]
-        self.assertIn("未找到有效峰值", failure["error"])
+        self.assertRegex(failure["error"], r"Z-stack 峰值质检失败：有效 ROI 0/\d+（flat_top \d+）")
         for directory in failure["directories"]:
             folder = Path(directory)
             metadata = json.loads((folder / "stack.json").read_text(encoding="utf-8"))
