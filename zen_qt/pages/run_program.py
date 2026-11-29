@@ -291,6 +291,7 @@ class RunCenter(QWidget):
         self._checked = None
         self._scope = None
         self._from_here = False
+        self._height_preview = False
         self._body = None
         self._display_hash = None
         self._recorded = False
@@ -389,7 +390,9 @@ class RunCenter(QWidget):
         self.marks = MarkView()
         self.tabs.addTab(self.measure, "物料测角 · 路径 / Z 散点")
         self.tabs.addTab(self.marks, "上下 mark · 图像")
-        from .height_view import HeightView
+        from .height_view import FailedStackButton, HeightView
+        self.failed_stack = FailedStackButton()
+        center.add(self.failed_stack)
         self.heights = HeightView()
         self.tabs.addTab(self.heights, "多面高度 · 数据")
         center.add(self.tabs)
@@ -485,6 +488,7 @@ class RunCenter(QWidget):
 
     def reset_result(self, note=""):
         """Forget the previous run on screen; archived records are untouched."""
+        self.failed_stack.update_report({})
         self.result_label.setText(self.IDLE_RESULT)
         self.current_action.setText("当前动作：等待开始")
         self.current_action.setToolTip("")
@@ -536,7 +540,7 @@ class RunCenter(QWidget):
             self.selection_changed()
 
     def select_recipe(
-        self, rid, rev, *, mode="engineering", step=None, from_here=False
+        self, rid, rev, *, mode="engineering", step=None, from_here=False, height_preview=False
     ):
         self.on_show()
         index = next(
@@ -551,6 +555,7 @@ class RunCenter(QWidget):
         self.mode.setCurrentIndex(self.mode.findData(mode))
         self._scope = step
         self._from_here = from_here
+        self._height_preview = height_preview
         self._checked = None
         self.preview()
         self.invalidate(clear_confirmations=True)
@@ -559,6 +564,7 @@ class RunCenter(QWidget):
         self._selection = self.recipes.currentData()
         self._scope = None
         self._from_here = False
+        self._height_preview = False
         self._checked = None
         self._body = None
         if self._selection:
@@ -610,7 +616,8 @@ class RunCenter(QWidget):
         add(display["program_steps"])
         self.summary.setText(
             f"{len(list(flatten(self._body['program_steps'])))} 个动作 · "
-            + ("仅测试选中步骤/起点" if self._scope else "完整流程")
+            + ("当前位置单点试扫 · 不移动 XY · 不计入放行" if self._height_preview else
+               "仅测试选中步骤/起点" if self._scope else "完整流程")
             + "\n设备绝对坐标 · XY/Z µm · Rx/Ry µrad"
         )
         self.measure.configure(display)
@@ -618,6 +625,7 @@ class RunCenter(QWidget):
     def clear_scope(self):
         self._scope = None
         self._from_here = False
+        self._height_preview = False
         self.preview()
         self.invalidate(clear_confirmations=True)
 
@@ -637,6 +645,13 @@ class RunCenter(QWidget):
             selected = next((n for _, n in flat if n["step_id"] == self._scope), None)
             if selected is None:
                 raise ValueError("请选择可执行动作，不是公共参数")
+            if self._height_preview:
+                if selected["kind"] != "measure_heights" or self._from_here:
+                    raise ValueError("单点试扫仅支持选中的多面高度步骤")
+                selected["label"] = "单点试扫 · " + selected["label"]
+                selected["params"].update(xy_mode="current", points_um=[], prescan_indices=[])
+                b["program_steps"] = [selected]
+                return b, v
             # Bootstrap only a preceding experiment-loading step; synthesize a
             # pure load_experiment if the earlier loader was measure_angle or measure_heights.
             previous = []
@@ -735,6 +750,7 @@ class RunCenter(QWidget):
                 "mode": self.mode.currentData(),
                 "scope": self._scope,
                 "from_here": self._from_here,
+                "height_preview": self._height_preview,
                 "sample": self.app.sample_edit.text(),
                 "operator": self.app.operator_edit.text(),
                 "output": self.output.text(),
@@ -1048,6 +1064,7 @@ class RunCenter(QWidget):
         elif kind == "program_progress":
             report = data[0]
             self.heights.update_report(report)
+            self.failed_stack.update_report(report)
             if report.get("height_scans") and report.get("steps") and report["steps"][-1]["kind"] == "measure_heights":
                 self.tabs.setCurrentWidget(self.heights)
             result = report.get("result")

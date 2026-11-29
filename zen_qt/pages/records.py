@@ -251,7 +251,9 @@ class RecordsPage(QWidget):
         for title in ('上孔','下孔'):
             col=QWidget();cl=vbox(col,margins=0);cl.addWidget(label(title,role='muted'));view=label('选择一条含图像的记录');view.setMinimumSize(160,120);view.setAlignment(Qt.AlignCenter);cl.addWidget(view);il.addWidget(col);self.image_labels.append(view)
         self.evidence_tabs.addTab(image_page,'上下孔图像')
-        from .height_view import HeightView
+        from .height_view import FailedStackButton, HeightView
+        self.failed_stack = FailedStackButton()
+        lay.addWidget(self.failed_stack)
         self.height_view=HeightView()
         self.evidence_tabs.addTab(self.height_view,'多面高度 · 数据')
         self.evidence_text={}
@@ -328,6 +330,7 @@ class RecordsPage(QWidget):
                     item.setForeground(self._color(theme.WARN))
                 self.table.setItem(row, col, item)
         self._populate_runs = runs
+        self._show_detail()
 
     def _color(self, hex_color):
         from PySide6.QtGui import QColor
@@ -350,11 +353,13 @@ class RecordsPage(QWidget):
 
         run = self._selected_run()
         if run is None:
+            self.failed_stack.update_report({})
             return
         self.detail_title.setText(KIND_NAMES.get(run["kind"], run["kind"]))
         recipe, result, session = run["recipe"], run["result"], run["session"]
         sequence = run.get("sequence", {})
         self.height_view.update_report(sequence)
+        self.failed_stack.update_report(sequence)
         if getattr(self,"_height_run_id",None)!=run["run_id"]:
             self._height_run_id=run["run_id"]
             if sequence.get("height_scans") and not sequence.get("images"):

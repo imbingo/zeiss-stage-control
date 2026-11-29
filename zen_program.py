@@ -25,10 +25,11 @@ class ProcessRejected(ValueError):
 
 
 class ProgramDevice:
-    def __init__(self, workflow, common, command_log, persist=lambda: None):
+    def __init__(self, workflow, common, command_log, persist=lambda: None, *, on_stack_fit_failure=lambda _: None):
         self.w = workflow
         self.d = workflow.device
         self.c = common
+        self.on_stack_fit_failure = on_stack_fit_failure
         self.log = command_log
         self.persist = persist
         self.optics = self.d.read_optics()
@@ -227,6 +228,7 @@ class ProgramDevice:
         from zen_stack_data import (
             fit_zstack_gaussian,
             save_gaussian_result,
+            validate_stack_import_metadata,
             write_stack_xml,
         )
 
@@ -293,28 +295,41 @@ class ProgramDevice:
             )
         pixels_zyx = np.stack(arrays)
         z_um_arr = np.asarray(z_list, dtype=np.float64)
+        scale_um = (geometry.scale_x_m * 1e6, geometry.scale_y_m * 1e6)
+        stack_validation_error = None
+        try:
+            validate_stack_import_metadata(z_um_arr, scale_um, pixels_zyx.nbytes)
+        except ValueError as error:
+            stack_validation_error = str(error)
+        stack_meta = {"axes": "ZYX", "planes": planes_meta, "complete": stack_validation_error is None}
+        if stack_validation_error is not None:
+            stack_meta["stack_validation_error"] = stack_validation_error
         stage_xy_um = (xy[0] * 1e6, xy[1] * 1e6) if use_stage_xy and xy is not None else (None, None)
-        fit_result = fit_zstack_gaussian(
-            pixels_zyx,
-            z_um_arr,
-            scale_x_um=geometry.scale_x_m * 1e6,
-            scale_y_um=geometry.scale_y_m * 1e6,
-            roi_area_px=roi_area_px,
-            stage_xy_um=stage_xy_um,
-            xy_registration=xy_registration,
-            estimate_image_center=estimate_image_center,
-            peak_quality=peak_quality,
-        )
-        peak_z_um = float(fit_result["z_um"])
-        if not min(first, last) <= peak_z_um <= max(first, last):
-            raise ValueError("Z-stack 高斯拟合峰值超出扫描区间")
+        fit_error = None
+        try:
+            fit_result = fit_zstack_gaussian(
+                pixels_zyx,
+                z_um_arr,
+                scale_x_um=scale_um[0],
+                scale_y_um=scale_um[1],
+                roi_area_px=roi_area_px,
+                stage_xy_um=stage_xy_um,
+                xy_registration=xy_registration,
+                estimate_image_center=estimate_image_center,
+                peak_quality=peak_quality,
+            )
+            peak_z_um = float(fit_result["z_um"])
+            if not min(first, last) <= peak_z_um <= max(first, last):
+                raise ValueError("Z-stack 高斯拟合峰值超出扫描区间")
+        except Exception as error:
+            fit_error = error
         z_source = (
             "simulation" if self.w.simulated else "api_frame_stage_position_z"
         )
         run_id = self.w.sequence_run_path.name if self.w.sequence_run_path else ""
         summary = None
+        folders = tuple(map(Path, folders))
         for folder in folders:
-            folder = Path(folder)
             folder.mkdir(parents=True, exist_ok=True)
             for idx, frame in enumerate(frames):
                 file = folder / f"z_{idx:04d}.tif"
@@ -330,19 +345,24 @@ class ProgramDevice:
                     ],
                     width=geometry.width,
                     height=geometry.height,
-                    scale_x_um=geometry.scale_x_m * 1e6,
-                    scale_y_um=geometry.scale_y_m * 1e6,
+                    scale_x_um=scale_um[0],
+                    scale_y_um=scale_um[1],
                     z_source=z_source,
+                    complete=stack_meta["complete"],
                 )
+            if fit_error is not None:
+                write_json(folder / "stack.json", {
+                    **stack_meta,
+                    "gaussian_fit": None, "fit_error": str(fit_error),
+                })
+                continue
             summary = save_gaussian_result(
                 folder, fit_result, pixels=pixels_zyx, z_um=z_um_arr
             )
             write_json(
                 folder / "stack.json",
                 {
-                    "axes": "ZYX",
-                    "planes": planes_meta,
-                    "complete": True,
+                    **stack_meta,
                     "gaussian_fit": {
                         "z_um": peak_z_um,
                         "center_z_method": fit_result["center_z_method"],
@@ -357,6 +377,15 @@ class ProgramDevice:
                     },
                 },
             )
+        if fit_error is not None:
+            self.on_stack_fit_failure({
+                "experiment": name,
+                "output_name": output_name,
+                "directories": [str(folder) for folder in folders],
+                "error": str(fit_error),
+                "stack_validation_error": stack_validation_error,
+            })
+            raise fit_error
         self.log[-1].update(
             state="confirmed",
             readback={"xy_m": xy, "z_m": actual_z, "gaussian_peak_z_um": peak_z_um},
@@ -911,7 +940,10 @@ def execute_program(w, plan, output, session, preflight):
         if all(n["kind"] == "wait" for n in plan.steps):
             device = None
         else:
-            device = ProgramDevice(w, plan.common, commands, persist)
+            device = ProgramDevice(
+                w, plan.common, commands, persist,
+                on_stack_fit_failure=lambda item: report.setdefault("stack_fit_failures", []).append(item),
+            )
             xy, z = device.position()
             if preflight.get("device") is not None and preflight["device"] != id(
                 w.device
