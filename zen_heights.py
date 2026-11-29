@@ -22,6 +22,16 @@ AF_DEFAULTS = dict(
     interval_um=1,
     roi_area_px=100,
 )
+PEAK_QUALITY_FIELDS = ("min_prominence", "min_prominence_fraction", "min_snr", "min_valid_roi_fraction", "reject_flat_top")
+
+
+def difference_limits(p):
+    limits = {}
+    for pair in ("21", "32") if p["surface_count"] == 3 else ("21",):
+        low, high = (p.get(f"dz{pair}_{suffix}_um") for suffix in ("min", "max"))
+        if low is not None or high is not None:
+            limits[f"dZ{pair}_um"] = (low, high)
+    return limits
 
 
 def default_surfaces():
@@ -51,6 +61,9 @@ def validate_heights(p, common):
     for key, default in AF_DEFAULTS.items():
         p[key] = numeric(p.get(key, default), key, positive=True, allow_ref=False)
     if mode == "zstack":
+        for key in ("min_prominence_fraction", "min_valid_roi_fraction"):
+            if p[key] > 1:
+                raise ValueError(key + " 须大于 0 且不超过 1")
         _, p["interval_um"], p["roi_area_px"] = validate_zstack_scan(
             p["half_um"], p["interval_um"], p["roi_area_px"], "共用 "
         )
@@ -85,6 +98,16 @@ def validate_heights(p, common):
         half = af["prescan_half_um"] if p["xy_mode"] == "motorized" else af["half_um"]
         if not low <= face["z_um"] - half < face["z_um"] + half <= high:
             raise ValueError(f"Z{index+1} 面的完整初始 AF 搜索区间超出允许 Z 范围")
+    for pair in ("21", "32") if p["surface_count"] == 3 else ("21",):
+        for suffix in ("min", "max"):
+            key = f"dz{pair}_{suffix}_um"
+            value = p.get(key)
+            p[key] = None if value is None or (isinstance(value, str) and not value.strip()) else numeric(
+                value, f"Z{pair[0]}−Z{pair[1]} 规格限", allow_ref=False
+            )
+    for name, (minimum, maximum) in difference_limits(p).items():
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError(f"{name} 规格下限不能大于上限")
     if p["xy_mode"] == "motorized":
         validate_prescan(p.get("points_um", []), p.get("prescan_indices"))
     numeric(
@@ -111,7 +134,7 @@ def csv_fields(count):
         + [f"Z{i}_um" for i in range(1, count + 1)]
         + ["dZ21_um"]
         + (["dZ32_um"] if count == 3 else [])
-        + ["status"]
+        + ["status", "spec_verdict"]
     )
 
 
@@ -140,9 +163,12 @@ def execute_heights(
     faces = p["surfaces"][:count]
     motorized = p["xy_mode"] == "motorized"
     scan_mode = p.get("scan_mode", "af")
+    quality = {key: p[key] for key in PEAK_QUALITY_FIELDS} if scan_mode == "zstack" else None
+    limits = difference_limits(p)
     points = p["points_um"] if motorized else [None]
     pre, order = prediction_order(len(points), p.get("prescan_indices", []), motorized)
     key = sha256(path.encode("utf-8")).hexdigest()[:20]
+    run_id = Path(record_root).name
     scan = dict(
         schema_version=1,
         unit="um",
@@ -158,6 +184,10 @@ def execute_heights(
         rows=[],
         models={},
         face_samples=[[] for _ in faces],
+        peak_quality=quality,
+        difference_limits_um=limits,
+        spec_verdict="pending" if limits else "not_configured",
+        spec_violations=[],
         record_directory=str(Path(record_root) / "height_scans" / key),
         output_directory=str(Path(output_root) / ("heights_" + key)),
     )
@@ -284,8 +314,9 @@ def execute_heights(
                             interval_um,
                             roi_area_px,
                             timeout,
-                            f"height_{key[:8]}_p{index+1:04d}_Z{face_index+1}",
+                            f"height_{run_id}_{key[:8]}_p{index+1:04d}_Z{face_index+1}",
                             (rec_stack_dir, out_stack_dir),
+                            peak_quality=quality,
                         )
                         sample.update(
                             stack_directory=str(out_stack_dir),
@@ -293,6 +324,7 @@ def execute_heights(
                             roi_side_px=fit_res["roi_side_px"],
                             roi_count=fit_res["roi_count"],
                             valid_roi_count=fit_res["valid_roi_count"],
+                            peak_quality=fit_res["peak_quality"],
                             median_z_um=fit_res["median_z_um"],
                         )
                         report.setdefault("stacks", []).append(
@@ -343,6 +375,15 @@ def execute_heights(
                         "实测面顺序异常：要求 Z1 < Z2 < Z3；保留有符号差值"
                     )
             row["status"] = "complete"
+            row["spec_verdict"] = "pass" if limits else "not_configured"
+            for field, (minimum, maximum) in limits.items():
+                value = row[field]
+                if (minimum is not None and value < minimum) or (maximum is not None and value > maximum):
+                    row["spec_verdict"] = "out_of_spec"
+                    scan["spec_violations"].append({
+                        "point_no": index + 1, "field": field, "value_um": value,
+                        "min_um": minimum, "max_um": maximum,
+                    })
             publish()
         if motorized and not scan["models"]:
             build_models()
@@ -353,8 +394,11 @@ def execute_heights(
         device.move_z(float(common["safe_z_um"]) * 1e-6)
         check_xy(anchor)
         scan.update(state="complete", return_complete=True, finished_at=utc_now())
+        if limits:
+            scan["spec_verdict"] = "out_of_spec" if scan["spec_violations"] else "pass"
         publish()
-        return {"height_scan_path": path, "points": len(points), "surfaces": count, "scan_mode": scan_mode}
+        return {"height_scan_path": path, "points": len(points), "surfaces": count,
+                "scan_mode": scan_mode, "spec_verdict": scan["spec_verdict"]}
     except Exception as error:
         if row and row["status"] == "running":
             row["status"] = (

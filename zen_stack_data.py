@@ -105,6 +105,70 @@ def roi_block_side(roi_area_px):
     return max(1, int(round(int(round(area)) ** 0.5)))
 
 
+def _peak_quality(signal, peak_index, peak, policy):
+    competitor = np.maximum(signal[0], signal[-1])
+    tail_count = np.zeros(len(peak), dtype=np.int64)
+    tail_energy = np.zeros_like(peak)
+    tail = 0.25 * peak
+    plateau_start = np.zeros(len(peak), dtype=np.int64)
+    rose_into_plateau = np.zeros(len(peak), dtype=bool)
+    for i in range(1, len(signal)):
+        prev, current = signal[i - 1], signal[i]
+        quiet = (prev <= tail) & (current <= tail)
+        tail_count += quiet
+        tail_energy += np.where(quiet, (current - prev) ** 2, 0)
+        separated = (i - 1 < peak_index - 1) | (plateau_start > peak_index + 1)
+        local_max = rose_into_plateau & (current < prev) & separated
+        competitor = np.maximum(competitor, np.where(local_max, prev, 0))
+        changed = current != prev
+        plateau_start[changed] = i
+        rose_into_plateau[changed] = current[changed] > prev[changed]
+    prominence = peak - competitor
+    noise = np.maximum(1, np.sqrt(tail_energy / (2 * np.maximum(1, tail_count))))
+    snr = prominence / noise
+    index = np.arange(len(peak))
+    neighbours = np.maximum(
+        signal[np.maximum(peak_index - 1, 0), index],
+        signal[np.minimum(peak_index + 1, len(signal) - 1), index],
+    )
+    flat = policy["reject_flat_top"] & (neighbours >= peak)
+    reason = np.select(
+        [flat, prominence < np.maximum(policy["min_prominence"], policy["min_prominence_fraction"] * peak),
+         snr < policy["min_snr"]],
+        ["flat_top", "low_prominence", "low_snr"],
+        default="",
+    )
+    return prominence, snr, tail_count, reason
+
+
+def normalize_xy_registration(value):
+    if value is None:
+        return None
+    matrix = ("xx", "xy", "yx", "yy")
+    offsets = ("offset_x_um", "offset_y_um")
+    if not isinstance(value, dict) or not set(matrix) <= value.keys() <= set(matrix + offsets):
+        raise ValueError("图像到设备 XY 配准须包含 xx、xy、yx、yy，可选 X/Y 中心偏移")
+    result = {}
+    for key in matrix + offsets:
+        raw = value.get(key, 0)
+        if key in offsets and (raw is None or (isinstance(raw, str) and not raw.strip())):
+            raw = 0
+        try:
+            number = float(raw) if not isinstance(raw, bool) else float("nan")
+        except (TypeError, ValueError, OverflowError):
+            number = float("nan")
+        if not isfinite(number):
+            raise ValueError(f"图像到设备 XY 配准：{key} 须为有限数字")
+        result[key] = number
+    scale = max(abs(result[key]) for key in matrix)
+    if not scale:
+        raise ValueError("图像到设备 XY 配准矩阵不可逆")
+    xx, xy, yx, yy = (result[key] / scale for key in matrix)
+    if abs(xx * yy - xy * yx) <= 1e-12:
+        raise ValueError("图像到设备 XY 配准矩阵不可逆或接近奇异")
+    return result
+
+
 def fit_zstack_gaussian(
     images_zyx,
     z_um,
@@ -113,15 +177,18 @@ def fit_zstack_gaussian(
     scale_y_um,
     roi_area_px=100,
     stage_xy_um=(None, None),
+    xy_registration=None,
+    estimate_image_center=False,
+    peak_quality=None,
 ):
     """Per-ROI axial Gaussian peak Z fitting with pixel-calibrated XY offsets.
 
     - `roi_area_px`: target pixel count per ROI block (1 -> 1x1 pixel,
       100 -> 10x10 pixel block; non-squares use round(sqrt(N)) x round(sqrt(N))).
-    - Image center `((W - 1) / 2, (H - 1) / 2)` is defined as the stage axis
-      coordinates `(stage_x_um, stage_y_um)` when capturing the stack.
-    - Each ROI center offset in pixels `(dx_px, dy_px)` is multiplied by
-      `(scale_x_um, scale_y_um)` to produce `dx_um, dy_um` and `(x_um, y_um)`.
+    - ROI offsets in calibrated image µm are relative to the image center.
+    - A supplied registration maps those offsets to stage axes and applies
+      its center offset to the given stage position. Without registration,
+      callers that supply a stage position explicitly assume aligned axes.
     """
     pixels = np.asarray(images_zyx)
     z = np.asarray(z_um, dtype=np.float64)
@@ -157,6 +224,9 @@ def fit_zstack_gaussian(
             raise ValueError("轴组 XY 坐标不是有限数值")
     elif stage_x is not None or stage_y is not None:
         raise ValueError("轴组 XY 坐标不完整")
+    registration = normalize_xy_registration(xy_registration)
+    if registration is not None and not has_stage_xy:
+        raise ValueError("图像到设备 XY 配准需要实测设备 XY")
 
     order = np.argsort(z)
     z_sorted = z[order]
@@ -192,8 +262,18 @@ def fit_zstack_gaussian(
     dy_px = row_center - img_center_y
     dx_um = dx_px * float(scale_x_um)
     dy_um = dy_px * float(scale_y_um)
-    x_um = (stage_x + dx_um) if has_stage_xy else None
-    y_um = (stage_y + dy_um) if has_stage_xy else None
+    if registration is not None:
+        x_um = stage_x + registration["offset_x_um"] + registration["xx"] * dx_um + registration["xy"] * dy_um
+        y_um = stage_y + registration["offset_y_um"] + registration["yx"] * dx_um + registration["yy"] * dy_um
+        if not np.isfinite(x_um).all() or not np.isfinite(y_um).all():
+            raise ValueError("图像到设备 XY 配准结果无效")
+        xy_coordinate_system = "stage_calibrated"
+    elif has_stage_xy:
+        x_um, y_um = stage_x + dx_um, stage_y + dy_um
+        xy_coordinate_system = "stage_assumed_aligned"
+    else:
+        x_um = y_um = None
+        xy_coordinate_system = "image_relative"
 
     n_rois = profiles.shape[1]
     baseline = np.min(profiles, axis=0)
@@ -202,6 +282,10 @@ def fit_zstack_gaussian(
     roi_indices = np.arange(n_rois)
     peak_signal = shifted[peak_idx, roi_indices]
     peak_raw = profiles[peak_idx, roi_indices]
+    if peak_quality is not None:
+        prominence, snr, tail_count, quality_reason = _peak_quality(
+            shifted, peak_idx, peak_signal, peak_quality
+        )
 
     # Parabolic log-Gaussian refinement around the discrete peak; weighted 5-point
     # log-Gaussian least squares when 5 interior planes are positive.
@@ -235,6 +319,8 @@ def fit_zstack_gaussian(
             & (peak_idx < n_planes - 2)
             & (peak_signal > 0)
         )
+        if peak_quality is not None:
+            wide &= quality_reason == ""
         if np.any(wide):
             w_rois = np.flatnonzero(wide)
             offsets = np.arange(-2, 3)[:, None]
@@ -270,23 +356,30 @@ def fit_zstack_gaussian(
     peak_z = np.where(in_bracket, peak_z, z1)
     sigma_um = np.where(in_bracket, np.sqrt(-0.5 / safe_a2), 0.0)
     valid = in_bracket & (peak_z >= z_min) & (peak_z <= z_max)
+    if peak_quality is not None:
+        reason = np.where(quality_reason != "", quality_reason, np.where(valid, "", "invalid_fit"))
+        valid &= reason == ""
+        if np.count_nonzero(valid) < peak_quality["min_valid_roi_fraction"] * n_rois:
+            rejected, counts = np.unique(reason[~valid], return_counts=True)
+            summary = "，".join(f"{label} {count}" for label, count in zip(rejected, counts))
+            raise ValueError(f"Z-stack 峰值质检失败：有效 ROI {np.count_nonzero(valid)}/{n_rois}（{summary}）")
 
     if not np.any(valid):
         raise ValueError("Z-stack 高斯拟合未找到有效峰值平面（信号平坦或峰值位于边界层）")
 
     valid_z = peak_z[valid]
-    if has_stage_xy and np.count_nonzero(valid) >= 3:
-        # Evaluate Z at image center (dx=0, dy=0) via local plane fit when 2D span exists,
-        # falling back to median of valid ROI peak Zs for 1D/single-ROI geometry.
+    median_z_um = float(np.median(valid_z))
+    center_z_um = median_z_um
+    center_z_method = "roi_median"
+    if (has_stage_xy or estimate_image_center) and valid_z.size >= 3:
         vx = dx_um[valid]
         vy = dy_um[valid]
-        design = np.column_stack((vx, vy, np.ones(vx.size)))
-        coeffs, _, rank, _ = np.linalg.lstsq(design, valid_z, rcond=None)
-        center_z_um = float(coeffs[2]) if rank == 3 and isfinite(coeffs[2]) else float(np.median(valid_z))
-    else:
-        center_z_um = float(np.median(valid_z))
-    if not z_min <= center_z_um <= z_max:
-        center_z_um = float(np.median(valid_z))
+        if vx.min() <= 0 <= vx.max() and vy.min() <= 0 <= vy.max():
+            design = np.column_stack((vx, vy, np.ones(vx.size)))
+            coeffs, _, rank, _ = np.linalg.lstsq(design, valid_z, rcond=None)
+            if rank == 3 and z_min <= coeffs[2] <= z_max:
+                center_z_um = float(coeffs[2])
+                center_z_method = "image_center_plane"
 
     rois = []
     for i in range(n_rois):
@@ -313,6 +406,13 @@ def fit_zstack_gaussian(
                 valid=bool(valid[i]),
             )
         )
+        if peak_quality is not None:
+            rois[-1].update(
+                peak_prominence=float(prominence[i]),
+                peak_snr=float(snr[i]),
+                noise_tail_pairs=int(tail_count[i]),
+                invalid_reason=str(reason[i]),
+            )
 
     valid_xyz = np.column_stack(
         (
@@ -333,13 +433,17 @@ def fit_zstack_gaussian(
         scale_y_um=float(scale_y_um),
         stage_x_um=stage_x,
         stage_y_um=stage_y,
+        xy_coordinate_system=xy_coordinate_system,
+        xy_registration=registration,
         z_um=float(center_z_um),
-        median_z_um=float(np.median(valid_z)),
+        center_z_method=center_z_method,
+        median_z_um=median_z_um,
         mean_z_um=float(np.mean(valid_z)),
         min_z_um=float(np.min(valid_z)),
         max_z_um=float(np.max(valid_z)),
         roi_count=int(n_rois),
         valid_roi_count=int(np.count_nonzero(valid)),
+        peak_quality=peak_quality,
         rois=rois,
         valid_xyz_um=valid_xyz,
         height_map_um=height_map,
@@ -389,6 +493,10 @@ def save_gaussian_result(folder, fit_result, *, pixels=None, z_um=None):
         "peak_intensity",
         "baseline_intensity",
         "gaussian_sigma_um",
+        "peak_prominence",
+        "peak_snr",
+        "noise_tail_pairs",
+        "invalid_reason",
         "valid",
     ]
     csv_target = folder / "roi_gaussian.csv"

@@ -81,6 +81,7 @@ CATALOG = {
             ("half_um", "精扫描 / 固定半范围 · µm", "positive", 5),
             ("interval_um", "Z-stack 层间距 · µm", "positive", 1),
             ("roi_area_px", "高斯拟合最小区域 · pixel", "positive", 100),
+            ("zstack_xy_registration", "图像到设备 XY 配准", "xy_registration", None),
             ("timeout_s", "精扫描 / 固定每点超时 · s", "positive", 30),
             ("points_um", "有序 XY / 可选预期 Z · µm", "points", []),
         ],
@@ -97,6 +98,15 @@ CATALOG = {
             ("half_um", "共用精扫描 / 单点半范围 · µm", "positive", 10),
             ("interval_um", "共用 Z-stack 层间距 · µm", "positive", 1),
             ("roi_area_px", "共用高斯拟合最小区域 · pixel", "positive", 100),
+            ("min_prominence", "最小峰突出度 · 灰度级", "positive", 2),
+            ("min_prominence_fraction", "最小相对峰突出度 · 0–1", "positive", 0.1),
+            ("min_snr", "最小峰信噪比", "positive", 5),
+            ("min_valid_roi_fraction", "最小有效 ROI 比例 · 0–1", "positive", 0.5),
+            ("reject_flat_top", "拒绝相邻层等高的平顶峰", "bool", True),
+            ("dz21_min_um", "Z2−Z1 下限 · µm（可空）", "height_limit", ""),
+            ("dz21_max_um", "Z2−Z1 上限 · µm（可空）", "height_limit", ""),
+            ("dz32_min_um", "Z3−Z2 下限 · µm（可空）", "height_limit", ""),
+            ("dz32_max_um", "Z3−Z2 上限 · µm（可空）", "height_limit", ""),
             ("timeout_s", "共用精扫描 / 单点超时 · s", "positive", 30),
             ("max_prediction_residual_um", "四点最大绝对拟合残差 · µm", "positive", 2),
             ("points_um", "有序 XY · µm", "points", []),
@@ -449,8 +459,13 @@ def validate_program(body, identity=None, scope=None):
                         if mode == "zstack":
                             validate_zstack_scan(p["prescan_half_um"], p["interval_um"], p["roi_area_px"], "预扫描 ")
                     if mode == "zstack":
+                        from zen_stack_data import normalize_xy_registration
+
                         _, p["interval_um"], p["roi_area_px"] = validate_zstack_scan(
                             p["half_um"], p["interval_um"], p["roi_area_px"], "测角 "
+                        )
+                        p["zstack_xy_registration"] = normalize_xy_registration(
+                            p["zstack_xy_registration"]
                         )
                 except (KeyError, TypeError, ValueError) as e:
                     errors.append(sid + "：" + str(e))

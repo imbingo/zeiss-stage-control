@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 from .recipes import RecipesPage as VersionPage
 from .recipe_tools import RecipeTools
+from zen_heights import PEAK_QUALITY_FIELDS
 from ..widgets import label, hbox
 from .. import theme
 from zen_steps import (
@@ -379,7 +380,12 @@ class RecipesPage(RecipeTools, VersionPage):
             self.form.addRow("步骤编号", label(n["step_id"], role="muted"))
             self._entry("步骤名称", n, "label")
             for key, title, typ, default in CATALOG[kind][2]:
-                if kind in ("measure_angle", "measure_heights") and p.get("scan_mode", "af") != "zstack" and key in ("interval_um", "roi_area_px"):
+                if kind in ("measure_angle", "measure_heights") and p.get("scan_mode", "af") != "zstack" and key in ("interval_um", "roi_area_px", "zstack_xy_registration"):
+                    continue
+                if kind == "measure_heights" and (
+                    (p.get("scan_mode", "af") != "zstack" and key in PEAK_QUALITY_FIELDS)
+                    or (p.get("surface_count", 3) == 2 and key.startswith("dz32_"))
+                ):
                     continue
                 if kind == "measure_heights" and p.get("xy_mode", "motorized") == "current" and key in ("prescan_half_um", "prescan_timeout_s", "max_prediction_residual_um"):
                     continue
@@ -407,6 +413,9 @@ class RecipesPage(RecipeTools, VersionPage):
                     continue
                 if typ == "height_faces":
                     window_edits.extend(self.height_faces_editor(n))
+                    continue
+                if typ == "xy_registration":
+                    self.angle_registration_editor(p, key)
                     continue
                 if typ == "points":
                     if kind == "measure_heights" and p.get("xy_mode")=="current":continue
@@ -452,7 +461,7 @@ class RecipesPage(RecipeTools, VersionPage):
                 self.form.addRow(QPushButton("读取当前 Z 为初始搜索中心（只读）", clicked=self.teach_initial_z))
                 self.form.addRow(
                     label(
-                        "填写 ZEN 中已保存的实验名称，可选 AF 模式或 Z-stack 亮度高斯峰值拟合模式（最小区域填 1 为逐像素，填 100 为 10×10 像素块，自动换算 ROI 相对图像中心轴组坐标的 XY 并保存全部图像与拟合结果）。预测模式：先测勾选的四点，再按固定预测平面测剩余点；四点应分布在区域四周；超时不自动重试。",
+                        "填写 ZEN 中已保存的实验名称。Z-stack 最小区域填 1 为逐像素，填 100 为 10×10 像素块。默认用设备点位和每点代表 Z 测角，只有已标定的 ROI XY 才能参与设备平面拟合。预测模式先测勾选的四点，再按固定预测平面测剩余点；四点应分布在区域四周；超时不自动重试。",
                         wrap=True,
                     )
                 )
@@ -596,6 +605,34 @@ class RecipesPage(RecipeTools, VersionPage):
             step=node["step_id"], height_preview=True,
         )
         self.app.navigate("sequence")
+
+    def angle_registration_editor(self, params, key):
+        mapping = params.get(key)
+        enable = QCheckBox("使用已标定的图像到设备 XY 配准")
+        enable.setObjectName(key)
+        enable.setChecked(mapping is not None)
+        enable.setEnabled(not self._read_only())
+        enable.toggled.connect(lambda checked: (
+            self._set(params, key, {"xx": "", "xy": "", "yx": "", "yy": ""} if checked else None),
+            self.queue_params_refresh(),
+        ))
+        self.form.addRow(enable)
+        if not isinstance(mapping, dict):
+            return
+        self.form.addRow(label(
+            "仅使用与当前物镜、倍率及实验匹配的实测标定。"
+            "dx 向图像右、dy 向图像下（µm）。设备坐标 = 到位坐标 + 中心偏移 + 矩阵 × (dx, dy)。",
+            wrap=True,
+        ))
+        for field, title, default in (
+            ("xx", "设备 X ← 图像 dx · xx", ""),
+            ("xy", "设备 X ← 图像 dy · xy", ""),
+            ("yx", "设备 Y ← 图像 dx · yx", ""),
+            ("yy", "设备 Y ← 图像 dy · yy", ""),
+            ("offset_x_um", "图像中心相对到位坐标的 X 偏移 · µm", 0),
+            ("offset_y_um", "图像中心相对到位坐标的 Y 偏移 · µm", 0),
+        ):
+            self._entry(title, mapping, field, default)
 
     def set_height_override(self,params,face,enabled):
         from zen_heights import AF_DEFAULTS

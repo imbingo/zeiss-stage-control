@@ -268,21 +268,32 @@ class HeightUiTests(unittest.TestCase):
 
     def test_peak_quality_fit_rejection_keeps_importable_raw_stack(self):
         self.n["params"].update(scan_mode="zstack", half_um=3)
-        rejection = "Z-stack 峰值质检失败：有效 ROI 1/117（low_prominence 116）"
-        with patch("zen_stack_data.fit_zstack_gaussian", side_effect=ValueError(rejection)):
-            c = self.run_current()
+
+        def weaken_all_but_one_roi(frames):
+            weakened = []
+            for index, frame in enumerate(frames):
+                pixels = frame.array().copy()
+                strong_roi = pixels[:10, :10].copy()
+                pixels.fill(1001 if index == len(frames) // 2 else 1000)
+                pixels[:10, :10] = strong_roi
+                weakened.append(replace(frame, data=pixels.tobytes()))
+            return weakened
+
+        c = self.run_current(capture_transform=weaken_all_but_one_roi)
         report = self.w.workflow.sequence_report
         self.assertEqual(report["state"], "failed")
         failure, = report["stack_fit_failures"]
-        self.assertEqual(failure["error"], rejection)
+        self.assertRegex(failure["error"], r"Z-stack 峰值质检失败：有效 ROI 1/\d+（low_prominence \d+）")
         self.assertIsNone(failure["stack_validation_error"])
         self.assertFalse(c.failed_stack.isHidden())
         for directory in failure["directories"]:
             folder = Path(directory)
             metadata = json.loads((folder / "stack.json").read_text(encoding="utf-8"))
             self.assertTrue(metadata["complete"])
-            self.assertEqual(metadata["fit_error"], rejection)
-            self.assertEqual(load_stack(folder / "stack.xml").pixels.shape[0], 7)
+            self.assertEqual(metadata["fit_error"], failure["error"])
+            raw = load_stack(folder / "stack.xml")
+            self.assertEqual(raw.pixels.shape[0], 7)
+            self.assertEqual(raw.pixels[:, 10, 10].tolist(), [1000, 1000, 1000, 1001, 1000, 1000, 1000])
 
 
 class HeightEvidenceTests(unittest.TestCase):

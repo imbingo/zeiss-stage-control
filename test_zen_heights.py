@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from zen_steps import make_step, validate_program, capability_issues
-from zen_heights import default_surfaces, face_parameters
+from zen_heights import default_surfaces, face_parameters, validate_height_trial
 from test_zen_program import body
 import test_zen_program as program_fixture
 from zen_hardware import AutofocusTimeout
@@ -353,3 +353,72 @@ class HeightTests(unittest.TestCase):
             self.assertTrue((folder / "gaussian_fit.json").is_file())
             self.assertTrue((folder / "roi_xyz_um.npy").is_file())
 
+    def test_zstack_output_names_unique_across_runs(self):
+        step = height_step(2, current=True)
+        step["params"].update(scan_mode="zstack", half_um=3)
+        names = []
+        capture = self.d.capture_stack
+
+        def track(*args):
+            names.append(args[-1])
+            return capture(*args)
+
+        self.d.capture_stack = track
+        for _ in range(2):
+            result = self.execute(body([step]))
+            self.assertEqual(result["state"], "complete", result.get("error"))
+        self.assertEqual(len(names), 4)
+        self.assertEqual(len(set(names)), 4)
+
+    def test_height_spec_judgment_after_return_preserves_measured_differences(self):
+        step = height_step(3, current=True)
+        step["params"].update(dz21_min_um=50, dz21_max_um=70, dz32_max_um=69)
+        result = self.execute(body([step]))
+        self.assertEqual(result["state"], "complete", result.get("error"))
+        scan = self.scan(result)
+        self.assertTrue(scan["return_complete"])
+        self.assertEqual(scan["spec_verdict"], "out_of_spec")
+        self.assertEqual(scan["rows"][0]["status"], "complete")
+        self.assertEqual(scan["rows"][0]["spec_verdict"], "out_of_spec")
+        validate_height_trial(body([step]), result)
+        self.assertAlmostEqual(scan["rows"][0]["dZ32_um"], 70.0)
+        self.assertEqual([v["field"] for v in scan["spec_violations"]], ["dZ32_um"])
+
+        step["params"]["dz32_max_um"] = 80
+        result = self.execute(body([step]))
+        self.assertEqual(self.scan(result)["spec_verdict"], "pass")
+
+        step["params"]["dz21_min_um"] = 80
+        with self.assertRaisesRegex(ValueError, "规格下限"):
+            validate_program(body([step]))
+
+    def test_zstack_quality_rejects_ambiguous_peaks(self):
+        import numpy as np
+        from zen_stack_data import fit_zstack_gaussian
+        from zen_heights import PEAK_QUALITY_FIELDS
+
+        step = height_step(2, current=True)
+        quality = {key: step["params"][key] for key in PEAK_QUALITY_FIELDS}
+
+        def fit(profile, **overrides):
+            return fit_zstack_gaussian(
+                np.array(profile, dtype=np.uint16)[:, None, None],
+                np.arange(len(profile), dtype=float),
+                scale_x_um=1, scale_y_um=1, roi_area_px=1, peak_quality={**quality, **overrides},
+            )
+
+        for profile, token in (
+            ([1000, 1000, 1001, 1000, 1000], "low_prominence"),
+            ([100, 180, 255, 255, 100], "flat_top"),
+            ([100, 255, 100, 248, 100], "low_prominence"),
+            ([100, 140, 245, 245, 140, 100, 140, 255, 140, 100], "low_prominence"),
+        ):
+            with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, token):
+                fit(profile)
+        self.assertAlmostEqual(fit([100, 140, 190, 255, 190, 140, 100])["z_um"], 3)
+        shoulders = fit([100, 140, 245, 245, 255, 245, 245, 140, 100])
+        self.assertAlmostEqual(shoulders["z_um"], 4)
+        self.assertEqual(shoulders["rois"][0]["peak_prominence"], 155)
+        with self.assertRaisesRegex(ValueError, "low_snr"):
+            fit([100, 120, 130, 200, 130, 123, 100], min_snr=8)
+        self.assertTrue(fit([100, 180, 255, 255, 100], reject_flat_top=False)["rois"][0]["valid"])

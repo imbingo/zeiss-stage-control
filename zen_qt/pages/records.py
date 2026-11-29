@@ -46,6 +46,11 @@ def run_verdict(run):
     disposition = run.get("sequence", {}).get("disposition")
     if disposition == "MEASUREMENT_REJECTED":
         return "bad", "角度不合格"
+    if state == "complete" and any(
+        scan.get("spec_verdict") == "out_of_spec"
+        for scan in run.get("sequence", {}).get("height_scans", {}).values()
+    ):
+        return "bad", "测量完成 · 高差超规格"
     if state == "stopped":
         return "warn", "已中止 · 结果不完整" + (" · 待恢复确认" if run["recovery"] else "")
     if state == "failed" or disposition == "EQUIPMENT_FAULT":

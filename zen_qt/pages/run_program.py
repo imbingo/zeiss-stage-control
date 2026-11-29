@@ -115,6 +115,10 @@ class MeasurementView(QWidget):
                 if res.get("scan_mode") == "zstack" and res.get("roi_sample_count")
                 else ""
             )
+            if res.get("fit_source") == "stage_points":
+                extra += " · 设备点位拟合"
+            elif res.get("fit_source") == "registered_roi":
+                extra += " · 已配准 ROI 拟合"
             self.metrics.setText(
                 f"Rx {res['rx_urad']:+.3f} µrad    Ry {res['ry_urad']:+.3f} µrad    RMS {res['rms_m']*1e6:.3f} µm{extra}"
             )
@@ -1079,6 +1083,10 @@ class RunCenter(QWidget):
                     self.steps.setCurrentItem(item)
             if report["state"] != "running":
                 rejected = report["disposition"] == "MEASUREMENT_REJECTED"
+                height_rejected = any(
+                    scan.get("spec_verdict") == "out_of_spec"
+                    for scan in report.get("height_scans", {}).values()
+                )
                 self.result_label.setText(
                     "任务："
                     + names.get(report["state"], report["state"])
@@ -1098,6 +1106,8 @@ class RunCenter(QWidget):
                 message = report.get("error", {}).get("message", "")
                 if rejected:
                     kind, title = "bad", "角度不合格"
+                elif report["state"] == "complete" and height_rejected:
+                    kind, title = "bad", "测量完成 · 高差超规格"
                 elif report["state"] == "complete":
                     kind, title = "ok", "任务完成" + (" · 角度已测量" if result else "")
                 elif report["state"] == "stopped":
