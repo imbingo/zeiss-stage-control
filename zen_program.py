@@ -217,6 +217,8 @@ class ProgramDevice:
         timeout_s,
         output_name,
         folders,
+        *,
+        peak_quality=None,
     ):
         import numpy as np
         from zen_stack_data import (
@@ -296,6 +298,7 @@ class ProgramDevice:
             scale_y_um=geometry.scale_y_m * 1e6,
             roi_area_px=roi_area_px,
             stage_xy_um=stage_xy_um,
+            peak_quality=peak_quality,
         )
         peak_z_um = float(fit_result["z_um"])
         if not min(first, last) <= peak_z_um <= max(first, last):
