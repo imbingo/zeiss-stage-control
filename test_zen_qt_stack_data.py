@@ -71,6 +71,44 @@ class StackDialogTests(unittest.TestCase):
             self.d.failed(self.d.tag + ":read", ValueError("test failure"))
         self.assertFalse(self.d.busy)
 
+    def test_gaussian_fit_populates_roi_table_and_exports_artifacts(self):
+        # Write a 5-slice stack with a clear Gaussian peak at Z=100.8 um
+        z_vals = [100.0 + i * 0.4 for i in range(5)]
+        for i, z in enumerate(z_vals):
+            val = int(round(1000.0 + 40000.0 * np.exp(-0.5 * ((z - 100.8) / 0.5) ** 2)))
+            tifffile.imwrite(
+                self.root / f"g_{i}.tif", np.full((10, 10), val, dtype="u2")
+            )
+        g_xml = self.root / "g_stack.xml"
+        write_stack_xml(
+            g_xml,
+            [dict(file=f"g_{i}.tif", z_um=z) for i, z in enumerate(z_vals)],
+            width=10,
+            height=10,
+            scale_x_um=0.2,
+            scale_y_um=0.2,
+            z_source="metadata",
+        )
+        self.d.read_path(g_xml)
+        self.assertTrue(_wait(lambda: not self.d.busy))
+        self.assertTrue(self.d.fit_button.isEnabled())
+        self.d.roi_area_spin.setValue(25)  # 5x5 block -> 2x2 = 4 ROIs
+        self.d.stage_x_edit.setText("1000")
+        self.d.stage_y_edit.setText("2000")
+        self.d.run_gaussian_fit()
+        self.assertTrue(_wait(lambda: not self.d.busy))
+        self.assertIsNotNone(self.d.fit_result)
+        self.assertEqual(self.d.roi_table.rowCount(), 4)
+        self.assertAlmostEqual(
+            float(self.d.roi_table.item(0, 4).text()), 100.8, places=2
+        )
+        self.d.export_to(self.root / "g_out")
+        self.assertTrue(_wait(lambda: not self.d.busy))
+        self.assertTrue((self.root / "g_out" / "roi_gaussian.csv").is_file())
+        self.assertTrue((self.root / "g_out" / "gaussian_fit.json").is_file())
+        self.assertTrue((self.root / "g_out" / "roi_xyz_um.npy").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
+

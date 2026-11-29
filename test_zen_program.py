@@ -435,3 +435,95 @@ class PredictiveProgramTests(unittest.TestCase):
             b=self.predictive_body();b['program_steps'][0]['params']['prescan_indices']=indices
             with self.subTest(indices=indices), self.assertRaises(ValueError): validate_program(b)
         self.assertEqual(self.d.moves,[])
+
+    def test_zstack_mode_four_point_and_fine_scan_with_roi_block_and_pixel_fit(self):
+        import numpy as np
+        from types import SimpleNamespace
+        points = [[0, 0], [1000, 0], [0, 1000], [1000, 1000], [500, 500]]
+        step = make_step(
+            "measure_angle",
+            experiment="Demo AF",
+            scan_mode="zstack",
+            points_um=points,
+            z_um=100,
+            predict_plane=True,
+            prescan_indices=[0, 1, 2, 3],
+            prescan_half_um=6,
+            half_um=4,
+            interval_um=1.0,
+            roi_area_px=100,
+            prescan_timeout_s=20,
+            timeout_s=10,
+            max_prediction_residual_um=0.5,
+        )
+        b = body([step])
+        plan = validate_program(b)
+        no_af_device = SimpleNamespace(
+            xy_enabled=True,
+            capture_stack=self.d.capture_stack,
+            capabilities=SimpleNamespace(
+                services=(
+                    "zen_api.lm.hardware.v2.FocusService",
+                    "zen_api.lm.hardware.v2.StageService",
+                    "zen_api.acquisition.v1beta.ExperimentService",
+                    "zen_api.acquisition.v1beta.ExperimentStreamingService",
+                )
+            ),
+        )
+        self.assertEqual(capability_issues(plan, no_af_device), [])
+        r = self.execute(b)
+        self.assertEqual(r["state"], "complete", r.get("error"))
+        self.assertEqual(self.d.af_attempts, 0)
+        self.assertEqual(len(r["measurements"]), 5)
+        self.assertEqual(len(r["stacks"]), 5)
+        # 128x96 with roi_area_px=100 -> 10x10 block -> 12x9 = 108 ROIs per point
+        for m in r["measurements"]:
+            self.assertEqual(m["scan_mode"], "zstack")
+            self.assertEqual(m["roi_area_px"], 100)
+            self.assertEqual(m["roi_side_px"], 10)
+            self.assertEqual(m["valid_roi_count"], 108)
+            folder = Path(m["stack_directory"])
+            self.assertTrue((folder / "stack.xml").is_file())
+            self.assertTrue((folder / "stack.json").is_file())
+            self.assertTrue((folder / "images_zyx.npy").is_file())
+            self.assertTrue((folder / "z_um.npy").is_file())
+            self.assertTrue((folder / "roi_gaussian.csv").is_file())
+            self.assertTrue((folder / "gaussian_fit.json").is_file())
+            self.assertTrue((folder / "roi_xyz_um.npy").is_file())
+            self.assertTrue((folder / "roi_height_map_um.npy").is_file())
+            fit_meta = json.loads((folder / "gaussian_fit.json").read_text(encoding="utf-8"))
+            self.assertEqual(fit_meta["image_center_px"], [63.5, 47.5])
+            first_roi = fit_meta["rois"][0]
+            # First 10x10 block is cols 0..9, rows 0..9 -> center (4.5, 4.5)
+            self.assertAlmostEqual(first_roi["dx_px"], 4.5 - 63.5)
+            self.assertAlmostEqual(first_roi["dy_px"], 4.5 - 47.5)
+            self.assertAlmostEqual(first_roi["x_um"], m["x_um"] + (4.5 - 63.5) * 0.2, places=6)
+            self.assertAlmostEqual(first_roi["y_um"], m["y_um"] + (4.5 - 47.5) * 0.2, places=6)
+            xyz = np.load(folder / "roi_xyz_um.npy")
+            self.assertEqual(xyz.shape, (108, 3))
+        # Simulated Demo AF plane: Z = 100e-6 + 0.002*X - 0.001*Y -> rx = -1000 urad, ry = -2000 urad
+        self.assertAlmostEqual(r["result"]["rx_urad"], -1000.0, delta=5.0)
+        self.assertAlmostEqual(r["result"]["ry_urad"], -2000.0, delta=5.0)
+        self.assertEqual(len(r["result"]["residuals_m"]), 5 * 108)
+
+    def test_zstack_mode_per_pixel_gaussian_fit_single_region(self):
+        step = make_step(
+            "measure_angle",
+            experiment="Demo AF",
+            scan_mode="zstack",
+            points_um=[[0, 0, 100], [500, 0, 101], [0, 500, 99.5], [500, 500, 100.5]],
+            z_um=100,
+            predict_plane=False,
+            half_um=3,
+            interval_um=1.0,
+            roi_area_px=1,
+            timeout_s=10,
+        )
+        r = self.execute(body([step]))
+        self.assertEqual(r["state"], "complete", r.get("error"))
+        self.assertEqual(self.d.af_attempts, 0)
+        self.assertEqual(r["measurements"][0]["roi_side_px"], 1)
+        self.assertEqual(r["measurements"][0]["valid_roi_count"], 128 * 96)
+        self.assertAlmostEqual(r["result"]["rx_urad"], -1000.0, delta=5.0)
+        self.assertAlmostEqual(r["result"]["ry_urad"], -2000.0, delta=5.0)
+

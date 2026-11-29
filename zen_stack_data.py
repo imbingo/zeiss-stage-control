@@ -81,6 +81,345 @@ class StackData:
         """The existing reconstruction algorithm can consume these exact two arrays."""
         return self.pixels, self.z_um.copy()
 
+    def fit_gaussian(self, roi_area_px=100, *, stage_xy_um=(None, None)):
+        """Fit per-ROI Gaussian peak Z and map ROI centers relative to image center."""
+        return fit_zstack_gaussian(
+            self.pixels,
+            self.z_um,
+            scale_x_um=self.scale_x_um,
+            scale_y_um=self.scale_y_um,
+            roi_area_px=roi_area_px,
+            stage_xy_um=stage_xy_um,
+        )
+
+
+def roi_block_side(roi_area_px):
+    if isinstance(roi_area_px, bool):
+        raise ValueError("最小区域像素数必须为正整数")
+    try:
+        area = float(roi_area_px)
+    except (TypeError, ValueError):
+        raise ValueError("最小区域像素数必须为正数") from None
+    if not isfinite(area) or area < 1 or abs(area - round(area)) > 1e-6:
+        raise ValueError("最小区域像素数必须为 >= 1 的整数")
+    return max(1, int(round(int(round(area)) ** 0.5)))
+
+
+def fit_zstack_gaussian(
+    images_zyx,
+    z_um,
+    *,
+    scale_x_um,
+    scale_y_um,
+    roi_area_px=100,
+    stage_xy_um=(None, None),
+):
+    """Per-ROI axial Gaussian peak Z fitting with pixel-calibrated XY offsets.
+
+    - `roi_area_px`: target pixel count per ROI block (1 -> 1x1 pixel,
+      100 -> 10x10 pixel block; non-squares use round(sqrt(N)) x round(sqrt(N))).
+    - Image center `((W - 1) / 2, (H - 1) / 2)` is defined as the stage axis
+      coordinates `(stage_x_um, stage_y_um)` when capturing the stack.
+    - Each ROI center offset in pixels `(dx_px, dy_px)` is multiplied by
+      `(scale_x_um, scale_y_um)` to produce `dx_um, dy_um` and `(x_um, y_um)`.
+    """
+    pixels = np.asarray(images_zyx)
+    z = np.asarray(z_um, dtype=np.float64)
+    if pixels.ndim != 3 or z.ndim != 1 or pixels.shape[0] != z.size:
+        raise ValueError("Z-stack 图像必须为三维 (Z, Y, X) 且与逐层 Z 数量一致")
+    n_planes, height, width = pixels.shape
+    if n_planes < 3:
+        raise ValueError("高斯峰值拟合至少需要 3 个 Z 平面")
+    if height < 1 or width < 1:
+        raise ValueError("图像尺寸无效")
+    if not (
+        isfinite(scale_x_um)
+        and isfinite(scale_y_um)
+        and scale_x_um > 0
+        and scale_y_um > 0
+    ):
+        raise ValueError("像素标定无效")
+    dz = np.diff(z)
+    if not np.isfinite(z).all() or not ((dz > 0).all() or (dz < 0).all()):
+        raise ValueError("逐层 Z 必须严格单调且为有限数字")
+    side = roi_block_side(roi_area_px)
+    if side > height or side > width:
+        raise ValueError(
+            f"最小区域边长 ({side} px) 超过图像尺寸 ({width} × {height} px)"
+        )
+    stage_x, stage_y = (
+        (None, None) if stage_xy_um is None else (stage_xy_um[0], stage_xy_um[1])
+    )
+    has_stage_xy = stage_x is not None and stage_y is not None
+    if has_stage_xy:
+        stage_x, stage_y = float(stage_x), float(stage_y)
+        if not (isfinite(stage_x) and isfinite(stage_y)):
+            raise ValueError("轴组 XY 坐标不是有限数值")
+    elif stage_x is not None or stage_y is not None:
+        raise ValueError("轴组 XY 坐标不完整")
+
+    order = np.argsort(z)
+    z_sorted = z[order]
+    z_min, z_max = float(z_sorted[0]), float(z_sorted[-1])
+    stack_sorted = pixels[order]
+
+    n_rows = height // side
+    n_cols = width // side
+    if side == 1:
+        profiles = stack_sorted.astype(np.float64).reshape(n_planes, height * width)
+        r_idx, c_idx = np.divmod(np.arange(height * width), width)
+        row_start = r_idx
+        row_end = r_idx + 1
+        col_start = c_idx
+        col_end = c_idx + 1
+    else:
+        cropped = stack_sorted[:, : n_rows * side, : n_cols * side]
+        blocks = cropped.reshape(n_planes, n_rows, side, n_cols, side)
+        profiles = blocks.mean(axis=(2, 4), dtype=np.float64).reshape(
+            n_planes, n_rows * n_cols
+        )
+        grid_r, grid_c = np.divmod(np.arange(n_rows * n_cols), n_cols)
+        row_start = grid_r * side
+        row_end = row_start + side
+        col_start = grid_c * side
+        col_end = col_start + side
+
+    row_center = (row_start + row_end - 1) * 0.5
+    col_center = (col_start + col_end - 1) * 0.5
+    img_center_x = (width - 1) * 0.5
+    img_center_y = (height - 1) * 0.5
+    dx_px = col_center - img_center_x
+    dy_px = row_center - img_center_y
+    dx_um = dx_px * float(scale_x_um)
+    dy_um = dy_px * float(scale_y_um)
+    x_um = (stage_x + dx_um) if has_stage_xy else None
+    y_um = (stage_y + dy_um) if has_stage_xy else None
+
+    n_rois = profiles.shape[1]
+    baseline = np.min(profiles, axis=0)
+    shifted = profiles - baseline
+    peak_idx = np.argmax(shifted, axis=0)
+    roi_indices = np.arange(n_rois)
+    peak_signal = shifted[peak_idx, roi_indices]
+    peak_raw = profiles[peak_idx, roi_indices]
+
+    # Parabolic log-Gaussian refinement around the discrete peak; weighted 5-point
+    # log-Gaussian least squares when 5 interior planes are positive.
+    interior = (peak_idx > 0) & (peak_idx < n_planes - 1) & (peak_signal > 0)
+    idx_prev = np.clip(peak_idx - 1, 0, n_planes - 1)
+    idx_next = np.clip(peak_idx + 1, 0, n_planes - 1)
+    z0 = z_sorted[idx_prev]
+    z1 = z_sorted[peak_idx]
+    z2 = z_sorted[idx_next]
+
+    floor = np.maximum(peak_signal * 1e-6, 1e-12)
+    s0 = np.maximum(shifted[idx_prev, roi_indices], floor)
+    s1 = np.maximum(shifted[peak_idx, roi_indices], floor)
+    s2 = np.maximum(shifted[idx_next, roi_indices], floor)
+    y0 = np.log(s0)
+    y1 = np.log(s1)
+    y2 = np.log(s2)
+
+    u0 = z0 - z1
+    u2 = z2 - z1
+    denom = u0 * u2 * (u2 - u0)
+    safe_denom = np.where(np.abs(denom) > 1e-18, denom, 1.0)
+    a2 = (u2 * (y0 - y1) - u0 * (y2 - y1)) / safe_denom
+    a1 = (u0 * u0 * (y2 - y1) - u2 * u2 * (y0 - y1)) / safe_denom
+
+    # If >= 5 slices and peak has 2 neighbours on each side, refine with 5-point
+    # amplitude-weighted quadratic log-Gaussian fit for noise robustness.
+    if n_planes >= 5:
+        wide = (
+            (peak_idx >= 2)
+            & (peak_idx < n_planes - 2)
+            & (peak_signal > 0)
+        )
+        if np.any(wide):
+            w_rois = np.flatnonzero(wide)
+            offsets = np.arange(-2, 3)[:, None]
+            win_idx = peak_idx[w_rois][None, :] + offsets
+            win_z = z_sorted[win_idx] - z1[w_rois][None, :]
+            win_s = np.maximum(
+                shifted[win_idx, w_rois[None, :]], floor[w_rois][None, :]
+            )
+            win_y = np.log(win_s)
+            weights = win_s * win_s
+            for j, r_i in enumerate(w_rois):
+                uj = win_z[:, j]
+                wj = weights[:, j]
+                yj = win_y[:, j]
+                design = np.column_stack((np.ones(5), uj, uj * uj))
+                lhs = design.T * wj @ design
+                rhs = design.T @ (wj * yj)
+                try:
+                    c0, c1, c2 = np.linalg.solve(lhs, rhs)
+                except np.linalg.LinAlgError:
+                    continue
+                if c2 < -1e-15:
+                    cand = float(z1[r_i] - c1 / (2.0 * c2))
+                    if z0[r_i] <= cand <= z2[r_i]:
+                        a1[r_i] = c1
+                        a2[r_i] = c2
+
+    concave = interior & (a2 < -1e-15)
+    safe_a2 = np.where(concave, a2, -1.0)
+    delta = np.where(concave, -a1 / (2.0 * safe_a2), 0.0)
+    peak_z = z1 + delta
+    in_bracket = concave & (peak_z >= z0) & (peak_z <= z2) & np.isfinite(peak_z)
+    peak_z = np.where(in_bracket, peak_z, z1)
+    sigma_um = np.where(in_bracket, np.sqrt(-0.5 / safe_a2), 0.0)
+    valid = in_bracket & (peak_z >= z_min) & (peak_z <= z_max)
+
+    if not np.any(valid):
+        raise ValueError("Z-stack 高斯拟合未找到有效峰值平面（信号平坦或峰值位于边界层）")
+
+    valid_z = peak_z[valid]
+    if has_stage_xy and np.count_nonzero(valid) >= 3:
+        # Evaluate Z at image center (dx=0, dy=0) via local plane fit when 2D span exists,
+        # falling back to median of valid ROI peak Zs for 1D/single-ROI geometry.
+        vx = dx_um[valid]
+        vy = dy_um[valid]
+        design = np.column_stack((vx, vy, np.ones(vx.size)))
+        coeffs, _, rank, _ = np.linalg.lstsq(design, valid_z, rcond=None)
+        center_z_um = float(coeffs[2]) if rank == 3 and isfinite(coeffs[2]) else float(np.median(valid_z))
+    else:
+        center_z_um = float(np.median(valid_z))
+    if not z_min <= center_z_um <= z_max:
+        center_z_um = float(np.median(valid_z))
+
+    rois = []
+    for i in range(n_rois):
+        rois.append(
+            dict(
+                roi_index=int(i),
+                row_start=int(row_start[i]),
+                row_end=int(row_end[i]),
+                col_start=int(col_start[i]),
+                col_end=int(col_end[i]),
+                row_center_px=float(row_center[i]),
+                col_center_px=float(col_center[i]),
+                dx_px=float(dx_px[i]),
+                dy_px=float(dy_px[i]),
+                dx_um=float(dx_um[i]),
+                dy_um=float(dy_um[i]),
+                x_um=float(x_um[i]) if has_stage_xy else None,
+                y_um=float(y_um[i]) if has_stage_xy else None,
+                z_um=float(peak_z[i]) if valid[i] else None,
+                discrete_peak_z_um=float(z1[i]),
+                peak_intensity=float(peak_raw[i]),
+                baseline_intensity=float(baseline[i]),
+                gaussian_sigma_um=float(sigma_um[i]) if valid[i] else None,
+                valid=bool(valid[i]),
+            )
+        )
+
+    valid_xyz = np.column_stack(
+        (
+            x_um[valid] if has_stage_xy else dx_um[valid],
+            y_um[valid] if has_stage_xy else dy_um[valid],
+            valid_z,
+        )
+    )
+    height_map = np.where(valid, peak_z, np.nan).reshape(n_rows, n_cols)
+    return dict(
+        method="gaussian_peak_z",
+        roi_area_px=int(round(float(roi_area_px))),
+        roi_side_px=int(side),
+        grid_shape=[int(n_rows), int(n_cols)],
+        image_shape=[int(n_planes), int(height), int(width)],
+        image_center_px=[float(img_center_x), float(img_center_y)],
+        scale_x_um=float(scale_x_um),
+        scale_y_um=float(scale_y_um),
+        stage_x_um=stage_x,
+        stage_y_um=stage_y,
+        z_um=float(center_z_um),
+        median_z_um=float(np.median(valid_z)),
+        mean_z_um=float(np.mean(valid_z)),
+        min_z_um=float(np.min(valid_z)),
+        max_z_um=float(np.max(valid_z)),
+        roi_count=int(n_rois),
+        valid_roi_count=int(np.count_nonzero(valid)),
+        rois=rois,
+        valid_xyz_um=valid_xyz,
+        height_map_um=height_map,
+    )
+
+
+def save_gaussian_result(folder, fit_result, *, pixels=None, z_um=None):
+    """Persist ROI CSV, JSON summary and numpy arrays into `folder` atomically."""
+    import csv
+
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    if pixels is not None:
+        np.save(folder / "images_zyx.npy", np.asarray(pixels), allow_pickle=False)
+    if z_um is not None:
+        np.save(
+            folder / "z_um.npy",
+            np.asarray(z_um, dtype=np.float64),
+            allow_pickle=False,
+        )
+    np.save(
+        folder / "roi_xyz_um.npy",
+        np.asarray(fit_result["valid_xyz_um"], dtype=np.float64),
+        allow_pickle=False,
+    )
+    np.save(
+        folder / "roi_height_map_um.npy",
+        np.asarray(fit_result["height_map_um"], dtype=np.float64),
+        allow_pickle=False,
+    )
+    csv_fields = [
+        "roi_index",
+        "row_start",
+        "row_end",
+        "col_start",
+        "col_end",
+        "col_center_px",
+        "row_center_px",
+        "dx_px",
+        "dy_px",
+        "dx_um",
+        "dy_um",
+        "x_um",
+        "y_um",
+        "z_um",
+        "discrete_peak_z_um",
+        "peak_intensity",
+        "baseline_intensity",
+        "gaussian_sigma_um",
+        "valid",
+    ]
+    csv_target = folder / "roi_gaussian.csv"
+    csv_tmp = csv_target.with_suffix(".csv.tmp")
+    with csv_tmp.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=csv_fields, extrasaction="ignore")
+        writer.writeheader()
+        for r in fit_result["rois"]:
+            writer.writerow(
+                {k: ("" if r.get(k) is None else r.get(k)) for k in csv_fields}
+            )
+        stream.flush()
+        os.fsync(stream.fileno())
+    csv_tmp.replace(csv_target)
+
+    summary = {
+        k: v
+        for k, v in fit_result.items()
+        if k not in ("valid_xyz_um", "height_map_um", "rois")
+    }
+    summary["roi_csv"] = "roi_gaussian.csv"
+    summary["roi_xyz_npy"] = "roi_xyz_um.npy"
+    summary["roi_height_map_npy"] = "roi_height_map_um.npy"
+    if len(fit_result["rois"]) <= 4096:
+        summary["rois"] = fit_result["rois"]
+    from zen_records import write_json
+
+    write_json(folder / "gaussian_fit.json", summary)
+    return summary
+
+
 
 def _read_planes(specs, size, scale, source, z_source, digest):
     if not 2 <= len(specs) <= 4096:
@@ -324,7 +663,7 @@ def write_stack_xml(path, planes, *, width, height, scale_x_um, scale_y_um, z_so
             tmp.unlink(missing_ok=True)
 
 
-def export_stack(stack, destination):
+def export_stack(stack, destination, *, roi_area_px=None, stage_xy_um=(None, None)):
     """Portable TIFF+XML and algorithm arrays. Publish directory only after all saves succeed."""
     destination = Path(destination)
     if destination.exists():
@@ -350,6 +689,10 @@ def export_stack(stack, destination):
         )
         np.save(temporary / "images_zyx.npy", stack.pixels, allow_pickle=False)
         np.save(temporary / "z_um.npy", stack.z_um, allow_pickle=False)
+        fit_summary = None
+        if roi_area_px is not None:
+            fit_result = stack.fit_gaussian(roi_area_px, stage_xy_um=stage_xy_um)
+            fit_summary = save_gaussian_result(temporary, fit_result)
         provenance = dict(
             schema_version=1,
             source=stack.source,
@@ -358,8 +701,17 @@ def export_stack(stack, destination):
             planes=stack.planes,
             axes="ZYX",
             z_unit="µm",
-            height_map_computed=False,
+            height_map_computed=fit_summary is not None,
         )
+        if fit_summary is not None:
+            provenance["gaussian_fit"] = {
+                "roi_area_px": fit_summary["roi_area_px"],
+                "roi_side_px": fit_summary["roi_side_px"],
+                "z_um": fit_summary["z_um"],
+                "roi_count": fit_summary["roi_count"],
+                "valid_roi_count": fit_summary["valid_roi_count"],
+                "roi_csv": fit_summary["roi_csv"],
+            }
         (temporary / "source.json").write_text(
             json.dumps(provenance, ensure_ascii=False, indent=2), encoding="utf-8"
         )
@@ -368,3 +720,4 @@ def export_stack(stack, destination):
         if temporary.exists():
             shutil.rmtree(temporary)
     return destination
+

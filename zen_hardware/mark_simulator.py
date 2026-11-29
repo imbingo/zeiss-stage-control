@@ -101,13 +101,47 @@ class SimulatedMarkDevice(SimulatedDevice):
             frame = replace(frame, scale_x_m=.4e-6)
         return frame
 
+    def _simulated_surface_z_m(self, x_m, y_m):
+        if self.experiment in ("Demo Z1", "Demo Z2", "Demo Z3"):
+            index = ("Demo Z1", "Demo Z2", "Demo Z3").index(self.experiment)
+            return (100, 160, 230)[index] * 1e-6 + (0.0002, 0.00025, 0.0001)[index] * x_m - 0.0001 * y_m
+        return sum(self.bounds) / 2
+
     def capture_stack(self,first,last,interval,timeout,stop,output_name):
+        import numpy as np
+        self._require_connection()
         count=round(abs(last-first)/interval)+1
         frames=[]
+        scale_x_m, scale_y_m = 0.2e-6, 0.2e-6
+        width, height = 128, 96
+        y_idx, x_idx = np.indices((height, width), dtype=np.float64)
+        stage_x, stage_y = self.xy if self.xy_enabled else (0.0, 0.0)
+        px_x_m = stage_x + (x_idx - (width - 1) * 0.5) * scale_x_m
+        px_y_m = stage_y + (y_idx - (height - 1) * 0.5) * scale_y_m
+        true_z_m = np.broadcast_to(self._simulated_surface_z_m(px_x_m, px_y_m), (height, width))
+        sigma_m = max(abs(interval) * 1.5, 0.8e-6)
         for i in range(count):
             if stop.is_set():raise InterruptedError('已停止模拟 Z-stack')
             self.z=first+(1 if last>first else -1)*interval*i
-            frames.append(self.capture_frame(timeout,stop,output_name,kind='confocal'))
+            self.capture_kinds.append('confocal')
+            self.capture_count += 1
+            dz = self.z - true_z_m
+            envelope = np.exp(-0.5 * (dz / sigma_m) ** 2)
+            image = np.clip(1000.0 + 50000.0 * envelope, 0, 65535).round().astype('<u2')
+            frame = RawFrame(
+                width,
+                height,
+                2,
+                image.tobytes(),
+                scale_x_m,
+                scale_y_m,
+                (*(self.xy if self.xy_enabled else (None, None)), self.z),
+                f"demo-{self.capture_count}",
+                self.capture_count,
+                xy_verified=self.xy_enabled,
+                capture_kind='confocal',
+            )
+            frames.append(frame)
         return frames
 
     def inspect_mark_experiments(self, names):
@@ -165,6 +199,11 @@ class SimulatedMarkDevice(SimulatedDevice):
 
 class SimulatedSequenceDevice(SimulatedMarkDevice):
     """Combined tilt-plane and paired-frame demo; never accesses a microscope."""
+    def _simulated_surface_z_m(self, x_m, y_m):
+        if self.experiment == 'Demo AF':
+            return 100e-6 + .002*x_m - .001*y_m
+        return super()._simulated_surface_z_m(x_m, y_m)
+
     def autofocus(self, timeout_seconds):
         if self.experiment == 'Demo AF':
             self._require_connection()
@@ -172,3 +211,4 @@ class SimulatedSequenceDevice(SimulatedMarkDevice):
             self.z = 100e-6 + .002*self.xy[0] - .001*self.xy[1]
             return self.z
         return super().autofocus(timeout_seconds)
+

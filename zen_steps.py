@@ -71,26 +71,32 @@ CATALOG = {
         "测量与判断",
         "共聚焦扫描物料角度",
         [
+            ("scan_mode", "测高模式", "scan_mode", "af"),
             ("experiment", "ZEN 实验名称", "text", ""),
             ("z_um", "初始 / 固定搜索中心 Z · µm", "number", ""),
             ("predict_plane", "启用四点预扫描平面预测", "bool", False),
-            ("prescan_half_um", "预扫描 AF 半范围 · µm", "positive", 30),
-            ("prescan_timeout_s", "预扫描每点 AF 超时 · s", "positive", 60),
+            ("prescan_half_um", "预扫描半范围 · µm", "positive", 30),
+            ("prescan_timeout_s", "预扫描每点超时 · s", "positive", 60),
             ("max_prediction_residual_um", "四点最大绝对拟合残差 · µm", "positive", 2),
-            ("half_um", "精扫描 / 固定 AF 半范围 · µm", "positive", 5),
-            ("timeout_s", "精扫描 / 固定每点 AF 超时 · s", "positive", 30),
+            ("half_um", "精扫描 / 固定半范围 · µm", "positive", 5),
+            ("interval_um", "Z-stack 层间距 · µm", "positive", 1),
+            ("roi_area_px", "高斯拟合最小区域 · pixel", "positive", 100),
+            ("timeout_s", "精扫描 / 固定每点超时 · s", "positive", 30),
             ("points_um", "有序 XY / 可选预期 Z · µm", "points", []),
         ],
     ),
     "measure_heights": (
         "测量与判断", "多面高度扫描", [
+            ("scan_mode", "测高模式", "scan_mode", "af"),
             ("surface_count", "测量面数", "surface_count", 3),
             ("xy_mode", "点位方式", "height_mode", "motorized"),
             ("surfaces", "各面实验与初始 Z", "height_faces", [
                 {"experiment":"", "z_um":"", "override":False} for _ in range(3)]),
-            ("prescan_half_um", "共用预扫描 AF 半范围 · µm", "positive", 30),
+            ("prescan_half_um", "共用预扫描半范围 · µm", "positive", 30),
             ("prescan_timeout_s", "共用预扫描超时 · s", "positive", 60),
-            ("half_um", "共用精扫描 / 单点 AF 半范围 · µm", "positive", 10),
+            ("half_um", "共用精扫描 / 单点半范围 · µm", "positive", 10),
+            ("interval_um", "共用 Z-stack 层间距 · µm", "positive", 1),
+            ("roi_area_px", "共用高斯拟合最小区域 · pixel", "positive", 100),
             ("timeout_s", "共用精扫描 / 单点超时 · s", "positive", 30),
             ("max_prediction_residual_um", "四点最大绝对拟合残差 · µm", "positive", 2),
             ("points_um", "有序 XY · µm", "points", []),
@@ -252,8 +258,10 @@ def insert_template(name, body):
 
 
 def numeric(value, label, positive=False, allow_ref=True):
-    if isinstance(value, str) and value.startswith("@") and allow_ref:
-        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("@") and allow_ref:
+            return stripped
     if isinstance(value, bool):
         raise ValueError(label + " 必须为数字")
     try:
@@ -263,6 +271,22 @@ def numeric(value, label, positive=False, allow_ref=True):
     if not isfinite(n) or (positive and n <= 0):
         raise ValueError(label + " 必须为有限" + ("正数" if positive else "数字"))
     return n
+
+
+def validate_zstack_scan(half_um, interval_um, roi_area_px, label=""):
+    from zen_stack_data import roi_block_side
+
+    half = numeric(half_um, label + "半范围", positive=True, allow_ref=False)
+    interval = numeric(interval_um, label + "Z-stack 层间距", positive=True, allow_ref=False)
+    roi_block_side(roi_area_px)
+    span = 2.0 * half
+    steps = span / interval
+    count = round(steps) + 1
+    if abs(steps - round(steps)) > 1e-6 or not 3 <= count <= 4096:
+        raise ValueError(
+            f"{label}Z-stack 搜索区间 (±{half:g} µm) 与层间距 ({interval:g} µm) 须整除并形成 3–4096 个等距层（高斯峰值拟合至少需 3 层）"
+        )
+    return half, interval, int(round(float(roi_area_px)))
 
 
 @dataclass(frozen=True)
@@ -289,6 +313,15 @@ class ProgramPlan:
 
     def validate(self, *_):
         return self
+
+
+def _uses_own_point_z(children):
+    """True when direct children (excluding nested point_loop subtrees) reference @point.z_um."""
+    for child in children:
+        for v in child.get("params", {}).values():
+            if isinstance(v, str) and v.strip() == "@point.z_um":
+                return True
+    return False
 
 
 def validate_program(body, identity=None, scope=None):
@@ -353,6 +386,7 @@ def validate_program(body, identity=None, scope=None):
                                 )
                             ):
                                 raise ValueError("无效或尚未产生的结果引用 " + n)
+                            p[key] = n
                         else:
                             p[key] = n
                     elif typ == "text" and not str(value).strip():
@@ -361,6 +395,9 @@ def validate_program(body, identity=None, scope=None):
                         raise ValueError(label + " 必须为开关")
                     elif typ == "capture" and value not in ("confocal", "camera_snap"):
                         raise ValueError("未知采集方式")
+                    elif typ == "scan_mode":
+                        if value not in ("af", "zstack"):
+                            raise ValueError("测高模式必须为 AF 模式或 Z-stack 模式")
                     elif typ == "points":
                         if kind == "measure_heights" and p.get("xy_mode") == "current":
                             continue
@@ -397,6 +434,9 @@ def validate_program(body, identity=None, scope=None):
                             for r in p["points_um"]
                         ]
                     )
+                    mode = p.get("scan_mode", "af")
+                    if mode not in ("af", "zstack"):
+                        raise ValueError("测高模式无效")
                     if p.get("predict_plane"):
                         from zen_scan_path import validate_prescan
                         validate_prescan(p["points_um"], p.get("prescan_indices"))
@@ -405,7 +445,13 @@ def validate_program(body, identity=None, scope=None):
                         initial = numeric(p["z_um"], "预扫描初始 Z", allow_ref=False)
                         half = p["prescan_half_um"]
                         if not float(common["z_min_um"]) <= initial-half < initial+half <= float(common["z_max_um"]):
-                            raise ValueError("预扫描完整 AF 搜索区间超出允许 Z 范围")
+                            raise ValueError("预扫描完整搜索区间超出允许 Z 范围")
+                        if mode == "zstack":
+                            validate_zstack_scan(p["prescan_half_um"], p["interval_um"], p["roi_area_px"], "预扫描 ")
+                    if mode == "zstack":
+                        _, p["interval_um"], p["roi_area_px"] = validate_zstack_scan(
+                            p["half_um"], p["interval_um"], p["roi_area_px"], "测角 "
+                        )
                 except (KeyError, TypeError, ValueError) as e:
                     errors.append(sid + "：" + str(e))
             if kind == "measure_heights":
@@ -424,7 +470,7 @@ def validate_program(body, identity=None, scope=None):
                     first, last, interval = (
                         p[k] for k in ("first_um", "last_um", "interval_um")
                     )
-                    if not isinstance(first, str) and not isinstance(last, str):
+                    if not any(isinstance(v, str) for v in (first, last, interval)):
                         count = abs(last - first) / interval
                         if (
                             count == 0
@@ -435,12 +481,7 @@ def validate_program(body, identity=None, scope=None):
                 except (TypeError, ValueError) as e:
                     errors.append(sid + "：" + str(e))
             if kind == "point_loop":
-                if any(
-                    v == "@point.z_um"
-                    for _, child in flatten(node.get("children", []))
-                    for v in child.get("params", {}).values()
-                    if isinstance(v, str)
-                ) and any(
+                if _uses_own_point_z(node.get("children", [])) and any(
                     len(row) < 3 or row[2] == "" for row in p.get("points_um", [])
                 ):
                     errors.append(sid + " 循环子步骤引用 Z，但点位表存在未填写的 Z")
@@ -504,7 +545,7 @@ def validate_program(body, identity=None, scope=None):
                         <= float(high)
                     ):
                         errors.append(sid + " Z 超出任务范围")
-                if k == "measure_angle":
+                if k == "measure_angle" and not p.get("predict_plane"):
                     for row in p.get("points_um", []):
                         seed = numeric(
                             row[2] if len(row) > 2 and row[2] != "" else p.get("z_um"),
@@ -567,18 +608,28 @@ def capability_issues(plan, device):
     services = getattr(caps, "services", None)
     for path, n in flatten(plan.steps):
         kind = n["kind"]
-        if (kind in ("move_xy", "measure_angle") or (kind == "measure_heights" and n["params"].get("xy_mode") == "motorized")) and not getattr(
+        p = n.get("params", {})
+        mode = p.get("scan_mode", "af")
+        uses_zstack = kind == "zstack" or (
+            kind in ("measure_angle", "measure_heights") and mode == "zstack"
+        )
+        uses_af = kind == "autofocus" or (
+            kind in ("measure_angle", "measure_heights") and mode != "zstack"
+        )
+        if (kind in ("move_xy", "measure_angle") or (kind == "measure_heights" and p.get("xy_mode") == "motorized")) and not getattr(
             device, "xy_enabled", True
         ):
             errors.append(path + "：当前设备没有电动 XY")
         if kind == "set_gain":
             errors.append(path + "：主增益接口待适配")
-        if kind == "zstack" and not callable(getattr(device, "capture_stack", None)):
+        if uses_zstack and not callable(getattr(device, "capture_stack", None)):
             errors.append(path + "：缺少已验证 Z-stack 采集适配")
         if services is not None:
-            if kind in ("autofocus", "measure_angle", "measure_heights") and not any(
-                "ExperimentSwAutofocusService" in s for s in services
-            ):
+            has_sw_af = any("ExperimentSwAutofocusService" in s for s in services)
+            has_df = getattr(device, "allow_definite_focus", False) and any(
+                "DefiniteFocusService" in s for s in services
+            )
+            if uses_af and not (has_sw_af or has_df):
                 errors.append(path + "：未提供软件 AF 服务")
             if (
                 kind
@@ -594,7 +645,7 @@ def capability_issues(plan, device):
             ):
                 errors.append(path + "：缺少实验服务")
             if (
-                kind in ("capture_upper", "capture_lower", "zstack")
+                (kind in ("capture_upper", "capture_lower") or uses_zstack)
                 and "zen_api.acquisition.v1beta.ExperimentStreamingService"
                 not in services
             ):

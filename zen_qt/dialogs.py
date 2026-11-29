@@ -77,7 +77,7 @@ class GatewayDialog(QDialog):
         lay.addWidget(label("地址与证书会保存；令牌仅本次运行有效。", role="muted"))
 
     def _apply(self):
-        if self.app.workflow and self.app.workflow.busy:
+        if self.app.action_busy():
             return
         overrides = {}
         for env_key, entry in (("ZEN_GATEWAY_ADDRESS", self.address),
@@ -91,11 +91,25 @@ class GatewayDialog(QDialog):
                              ("ZEN_ALLOW_DEFINITE_FOCUS", self.allow_definite)):
             if box.isChecked():
                 overrides[env_key] = "1"
-        self.app.set_xy_mode(self.xy_mode.currentData())
+        new_mode = self.xy_mode.currentData()
         self.app.gateway_overrides = overrides
-        self.app.preferences.update(connection=overrides, xy_mode=self.app.xy_mode)
+        self.app.preferences.update(connection=overrides, xy_mode=new_mode)
         self.accept()
-        self.app.connect_field()
+
+        def apply_and_connect():
+            self.app.set_xy_mode(new_mode)
+            self.app.connect_field()
+
+        from .action_feedback import defer_read
+        if defer_read(
+            self.app,
+            self.app,
+            apply_and_connect,
+            lambda: ("dialog_connect", new_mode, repr(overrides)),
+            self.app.show_action_hint,
+        ):
+            return
+        apply_and_connect()
 
 
 def hline_helper(entry, browse):

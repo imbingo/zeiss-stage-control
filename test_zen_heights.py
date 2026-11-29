@@ -315,3 +315,41 @@ class HeightTests(unittest.TestCase):
         self.assertTrue(scan["data_complete"])
         self.assertFalse(scan["return_complete"])
         self.assertIn("累计", scan["error"])
+
+    def test_three_faces_zstack_mode_gaussian_fit_and_artifacts(self):
+        step = height_step(3, current=True)
+        step["params"].update(
+            scan_mode="zstack",
+            half_um=3,
+            interval_um=1.0,
+            roi_area_px=100,
+        )
+        step["params"]["surfaces"][1].update(
+            override=True,
+            half_um=4,
+            interval_um=1.0,
+            roi_area_px=64,
+            timeout_s=15,
+        )
+        r = self.execute(body([step]))
+        self.assertEqual(r["state"], "complete", r.get("error"))
+        self.assertEqual(self.d.af_attempts, 0)
+        s = self.scan(r)
+        self.assertEqual(s["scan_mode"], "zstack")
+        self.assertTrue(s["data_complete"])
+        self.assertTrue(s["return_complete"])
+        row = s["rows"][0]
+        self.assertAlmostEqual(row["Z1_um"], 100.0, delta=0.05)
+        self.assertAlmostEqual(row["Z2_um"], 160.0, delta=0.05)
+        self.assertAlmostEqual(row["Z3_um"], 230.0, delta=0.05)
+        self.assertAlmostEqual(row["dZ21_um"], row["Z2_um"] - row["Z1_um"], places=6)
+        self.assertAlmostEqual(row["dZ32_um"], row["Z3_um"] - row["Z2_um"], places=6)
+        self.assertEqual([f["roi_side_px"] for f in row["faces"]], [10, 8, 10])
+        for f in row["faces"]:
+            self.assertEqual(f["scan_mode"], "zstack")
+            folder = Path(f["stack_directory"])
+            self.assertTrue((folder / "stack.xml").is_file())
+            self.assertTrue((folder / "roi_gaussian.csv").is_file())
+            self.assertTrue((folder / "gaussian_fit.json").is_file())
+            self.assertTrue((folder / "roi_xyz_um.npy").is_file())
+

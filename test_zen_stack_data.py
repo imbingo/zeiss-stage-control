@@ -211,6 +211,85 @@ class StackDataTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "图像页缺失"):
             load_stack(self.path)
 
+    def test_gaussian_peak_z_pixel_and_roi_blocks_with_stage_xy_offset(self):
+        from zen_stack_data import fit_zstack_gaussian, save_gaussian_result
+
+        width, height = 20, 20
+        scale_x, scale_y = 0.5, 0.25
+        stage_x, stage_y = 1000.0, 2000.0
+        z_um = np.linspace(95.0, 105.0, 11)
+        y_idx, x_idx = np.indices((height, width), dtype=np.float64)
+        px_x = stage_x + (x_idx - (width - 1) * 0.5) * scale_x
+        px_y = stage_y + (y_idx - (height - 1) * 0.5) * scale_y
+        # Sloped focal plane: z_true(x, y) = 100.25 + 0.02*(x - stage_x) - 0.01*(y - stage_y)
+        true_z = 100.25 + 0.02 * (px_x - stage_x) - 0.01 * (px_y - stage_y)
+        sigma = 1.2
+        stack = np.stack(
+            [
+                np.clip(
+                    500.0 + 40000.0 * np.exp(-0.5 * ((z - true_z) / sigma) ** 2),
+                    0,
+                    65535,
+                )
+                .round()
+                .astype(np.uint16)
+                for z in z_um
+            ]
+        )
+
+        # roi_area_px=1 -> per-pixel (20x20 = 400 ROIs)
+        res_px = fit_zstack_gaussian(
+            stack,
+            z_um,
+            scale_x_um=scale_x,
+            scale_y_um=scale_y,
+            roi_area_px=1,
+            stage_xy_um=(stage_x, stage_y),
+        )
+        self.assertEqual(res_px["roi_side_px"], 1)
+        self.assertEqual(res_px["roi_count"], 400)
+        self.assertEqual(res_px["valid_roi_count"], 400)
+        self.assertAlmostEqual(res_px["z_um"], 100.25, places=3)
+        first_roi = res_px["rois"][0]
+        self.assertAlmostEqual(first_roi["dx_px"], -9.5)
+        self.assertAlmostEqual(first_roi["dy_px"], -9.5)
+        self.assertAlmostEqual(first_roi["x_um"], stage_x - 9.5 * scale_x)
+        self.assertAlmostEqual(first_roi["y_um"], stage_y - 9.5 * scale_y)
+        self.assertAlmostEqual(
+            first_roi["z_um"], float(true_z[0, 0]), places=2
+        )
+
+        # roi_area_px=100 -> 10x10 blocks (2x2 = 4 ROIs)
+        res_block = fit_zstack_gaussian(
+            stack,
+            z_um,
+            scale_x_um=scale_x,
+            scale_y_um=scale_y,
+            roi_area_px=100,
+            stage_xy_um=(stage_x, stage_y),
+        )
+        self.assertEqual(res_block["roi_side_px"], 10)
+        self.assertEqual(res_block["grid_shape"], [2, 2])
+        self.assertEqual(res_block["roi_count"], 4)
+        self.assertEqual(res_block["valid_roi_count"], 4)
+        self.assertAlmostEqual(res_block["z_um"], 100.25, places=2)
+        # Top-left 10x10 block has center (4.5, 4.5), image center (9.5, 9.5) -> dx_px = -5, dy_px = -5
+        b0 = res_block["rois"][0]
+        self.assertAlmostEqual(b0["dx_px"], -5.0)
+        self.assertAlmostEqual(b0["dy_px"], -5.0)
+        self.assertAlmostEqual(b0["x_um"], stage_x - 5.0 * scale_x)
+        self.assertAlmostEqual(b0["y_um"], stage_y - 5.0 * scale_y)
+
+        out_dir = self.root / "gaussian_saved"
+        save_gaussian_result(out_dir, res_block, pixels=stack, z_um=z_um)
+        self.assertTrue((out_dir / "roi_gaussian.csv").is_file())
+        self.assertTrue((out_dir / "gaussian_fit.json").is_file())
+        self.assertTrue((out_dir / "roi_xyz_um.npy").is_file())
+        self.assertEqual(
+            np.load(out_dir / "roi_xyz_um.npy", allow_pickle=False).shape, (4, 3)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
+

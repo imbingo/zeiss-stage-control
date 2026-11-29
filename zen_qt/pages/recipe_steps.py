@@ -378,6 +378,8 @@ class RecipesPage(RecipeTools, VersionPage):
             self.form.addRow("步骤编号", label(n["step_id"], role="muted"))
             self._entry("步骤名称", n, "label")
             for key, title, typ, default in CATALOG[kind][2]:
+                if kind in ("measure_angle", "measure_heights") and p.get("scan_mode", "af") != "zstack" and key in ("interval_um", "roi_area_px"):
+                    continue
                 if kind == "measure_heights" and p.get("xy_mode", "motorized") == "current" and key in ("prescan_half_um", "prescan_timeout_s", "max_prediction_residual_um"):
                     continue
                 if kind == "measure_heights" and key in ("prescan_timeout_s", "timeout_s", "max_prediction_residual_um") and not getattr(self,"_height_advanced",False):
@@ -388,9 +390,14 @@ class RecipesPage(RecipeTools, VersionPage):
                     advanced.toggled.connect(lambda checked:(setattr(self,"_height_advanced",checked),self.queue_params_refresh()))
                     self.form.addRow(advanced)
                     self.form.addRow(label(f"共用超时：预扫描 {p.get('prescan_timeout_s',60)} s / 精扫描 {p.get('timeout_s',30)} s；残差上限 {p.get('max_prediction_residual_um',2)} µm",wrap=True,role="muted"))
-                if typ in ("surface_count", "height_mode"):
+                if typ in ("surface_count", "height_mode", "scan_mode"):
                     control = QComboBox()
-                    choices = [("两面",2),("三面",3)] if typ == "surface_count" else [("XY 路径 · 四点预测","motorized"),("固定当前位置 · 单点（不预测）","current")]
+                    if typ == "scan_mode":
+                        choices = [("AF 模式（软件自动对焦）", "af"), ("Z-stack 模式（亮度高斯峰值拟合）", "zstack")]
+                    elif typ == "surface_count":
+                        choices = [("两面",2),("三面",3)]
+                    else:
+                        choices = [("XY 路径 · 四点预测","motorized"),("固定当前位置 · 单点（不预测）","current")]
                     for text,value in choices:control.addItem(text,value)
                     control.setCurrentIndex(max(0,control.findData(p.get(key,default))))
                     control.setEnabled(not self._read_only())
@@ -429,12 +436,12 @@ class RecipesPage(RecipeTools, VersionPage):
                     if typ in ("number", "optional"):
                         e.setPlaceholderText("数字，或引用 @步骤编号.z_um")
             if kind == "measure_heights":
-                self.form.addRow(label("逐点 Z1→Z2→Z3，各面独立四点预测；只输出实测高度与差值，不扣物料厚度。固定点不调用 XY 运动，无 XY 时不读取 XY。正常完成返回公共安全 Z，异常或停止不自动返回。",wrap=True))
+                self.form.addRow(label("逐点 Z1→Z2→Z3，支持 AF 模式或 Z-stack 亮度高斯峰值拟合；各面独立四点预测，只输出实测高度与差值，不扣物料厚度。固定点不调用 XY 运动，无 XY 时不读取 XY。正常完成返回公共安全 Z，异常或停止不自动返回。",wrap=True))
             if kind == "measure_angle":
                 self.form.addRow(QPushButton("读取当前 Z 为初始搜索中心（只读）", clicked=self.teach_initial_z))
                 self.form.addRow(
                     label(
-                        "填写 ZEN 中已保存的实验名称，不引用独立测角测试 Recipe。预测模式：先测勾选的四点，再按固定预测平面测剩余点；四点使用初始 Z，精扫描忽略表中预期 Z。预测值不参与最终测角，未标记点使用精扫描范围。四点应分布在区域四周；超时不自动重试。",
+                        "填写 ZEN 中已保存的实验名称，可选 AF 模式或 Z-stack 亮度高斯峰值拟合模式（最小区域填 1 为逐像素，填 100 为 10×10 像素块，自动换算 ROI 相对图像中心轴组坐标的 XY 并保存全部图像与拟合结果）。预测模式：先测勾选的四点，再按固定预测平面测剩余点；四点应分布在区域四周；超时不自动重试。",
                         wrap=True,
                     )
                 )
@@ -480,7 +487,7 @@ class RecipesPage(RecipeTools, VersionPage):
         p=node["params"];faces=p.setdefault("surfaces",default_surfaces())
         self.height_z_edits={}
         table=QTableWidget(p.get("surface_count",3),5)
-        table.setHorizontalHeaderLabels(["面","ZEN 实验名称","初始 Z · µm","示教","独立 AF"])
+        table.setHorizontalHeaderLabels(["面","ZEN 实验名称","初始 Z · µm","示教","独立参数"])
         table.verticalHeader().setVisible(False)
         table.setMinimumHeight(180 if p.get("surface_count",3)==3 else 140)
         table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -500,17 +507,26 @@ class RecipesPage(RecipeTools, VersionPage):
             button.setToolTip("只读取当前 Z，不运动、不读 XY")
             button.setEnabled(not self._read_only());table.setCellWidget(index,3,button)
             override=QCheckBox("独立");override.setObjectName(f"height_override_{index}")
-            override.setToolTip("展开本面的独立 AF 参数；未勾选时使用共用参数")
+            override.setToolTip("展开本面的独立扫描参数；未勾选时使用共用参数")
             override.setChecked(bool(face.get("override")));override.setEnabled(not self._read_only())
             override.toggled.connect(lambda value,f=face:self.set_height_override(p,f,value))
             table.setCellWidget(index,4,override)
         self.form.addRow(table)
+        is_zstack = p.get("scan_mode", "af") == "zstack"
         for index,face in enumerate(faces[:p.get("surface_count",3)]):
             if face.get("override"):
-                self.form.addRow(label(f"Z{index+1} 独立 AF 参数",role="h3"))
+                self.form.addRow(label(f"Z{index+1} 独立扫描参数",role="h3"))
                 for key,default in AF_DEFAULTS.items():
                     if p.get("xy_mode")=="current" and key.startswith("prescan"):continue
-                    titles={"prescan_half_um":"预扫描 AF 半范围 · µm","prescan_timeout_s":"预扫描超时 · s","half_um":"精扫描 / 单点 AF 半范围 · µm","timeout_s":"精扫描 / 单点超时 · s"}
+                    if not is_zstack and key in ("interval_um", "roi_area_px"):continue
+                    titles={
+                        "prescan_half_um":"预扫描半范围 · µm",
+                        "prescan_timeout_s":"预扫描超时 · s",
+                        "half_um":"精扫描 / 单点半范围 · µm",
+                        "interval_um":"Z-stack 层间距 · µm",
+                        "roi_area_px":"高斯拟合最小区域 · pixel",
+                        "timeout_s":"精扫描 / 单点超时 · s",
+                    }
                     self._entry(titles[key],face,key,p.get(key,default))
 
     def set_height_override(self,params,face,enabled):
@@ -572,12 +588,19 @@ class RecipesPage(RecipeTools, VersionPage):
         bl = hbox(buttons, margins=0)
 
         def add():
-            table.insertRow(table.rowCount())
+            row_idx = table.rowCount()
+            table.insertRow(row_idx)
+            for c in range(3):
+                item = QTableWidgetItem("")
+                if c == 2 and angle and p.get("predict_plane"):
+                    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                table.setItem(row_idx, c, item)
             if angle:
                 item = QTableWidgetItem()
                 item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
                 item.setCheckState(Qt.Unchecked)
-                table.setItem(table.rowCount()-1, 3, item)
+                table.setItem(row_idx, 3, item)
+            table.setCurrentCell(row_idx, 0)
             sync()
 
         def delete():
@@ -678,6 +701,7 @@ class RecipesPage(RecipeTools, VersionPage):
             )
             return False
         try:
+            from zen_heights import AF_DEFAULTS
             b = self._collect_body()
             for _, n in flatten(b["program_steps"]):
                 for key, _, typ, default in CATALOG[n["kind"]][2]:
@@ -695,6 +719,20 @@ class RecipesPage(RecipeTools, VersionPage):
                             ]
                             for row in value
                         ]
+                    if typ == "height_faces" and isinstance(value, list):
+                        for idx, face in enumerate(value):
+                            if not isinstance(face, dict):
+                                continue
+                            if face.get("z_um") not in ("", None):
+                                face["z_um"] = numeric(
+                                    face["z_um"], f"Z{idx+1} 初始 Z", allow_ref=False
+                                )
+                            if face.get("override"):
+                                for af_k in AF_DEFAULTS:
+                                    if face.get(af_k) not in ("", None):
+                                        face[af_k] = numeric(
+                                            face[af_k], af_k, positive=True, allow_ref=False
+                                        )
             for key, _ in COMMON_FIELDS:
                 if b["common_params"].get(key) not in ("", None):
                     b["common_params"][key] = numeric(
@@ -889,12 +927,13 @@ class RecipesPage(RecipeTools, VersionPage):
     def teach(self):
         w = self.app.workflow
         n = self._find_step(self._selected_step_id)
-        if (
-            not w
-            or w.busy
-            or self._read_only()
-            or n["kind"] not in ("move_xy", "move_z", "autofocus")
-        ):
+        if self._read_only() or not n or n["kind"] not in ("move_xy", "move_z", "autofocus"):
+            return
+        if not w or w.busy:
+            self.validation_hint.setText("请先连接设备并等待读取/任务结束后点击示教；未发送运动。")
+            return
+        if n["kind"] == "move_xy" and not w.xy_enabled:
+            self.validation_hint.setText("当前为无电动 XY 模式，无法示教 XY 坐标。")
             return
         token = (
             self.current_id,
@@ -902,30 +941,48 @@ class RecipesPage(RecipeTools, VersionPage):
             n["step_id"],
             json.dumps(n["params"], sort_keys=True),
         )
+        generation = getattr(w, "action_generation", 0)
         w.read_only(
             "program_teach",
             lambda d: {
                 "target": token,
+                "device": id(d),
+                "generation": generation,
                 "xy": d.read_xy() if w.xy_enabled else None,
                 "z": d.read_z(),
             },
         )
 
     def teach_tilt(self):
-        if self._read_only() or not self.app.workflow or self.app.workflow.busy:
+        if self._read_only():
+            return
+        w = self.app.workflow
+        if not w or w.busy:
+            self.validation_hint.setText("请先连接设备并等待读取/任务结束后点击示教；未发送运动。")
             return
         row = self.point_table.currentRow()
+        if row < 0 and self.point_table.rowCount() == 1:
+            row = 0
+            self.point_table.setCurrentCell(0, 0)
         if row < 0:
+            self.validation_hint.setText("请先在点位表中选中要示教写入的点位行。")
             return
         sid, key = self._points_target
         points = self._find_step(sid)["params"][key]
         token = (self.current_id, self.current_rev, sid, key, row, json.dumps(points))
-        if not self.app.workflow.xy_enabled:
+        if not w.xy_enabled:
             self.validation_hint.setText("当前无 XY，无法示教测角 XY 点")
             return
-        self.app.workflow.read_only(
+        generation = getattr(w, "action_generation", 0)
+        w.read_only(
             "program_point_teach",
-            lambda d: {"target": token, "xy": d.read_xy(), "z": d.read_z()},
+            lambda d: {
+                "target": token,
+                "device": id(d),
+                "generation": generation,
+                "xy": d.read_xy(),
+                "z": d.read_z(),
+            },
         )
 
     def on_rpc_error(self, tag, error):
@@ -965,12 +1022,17 @@ class RecipesPage(RecipeTools, VersionPage):
             return
         if tag == "program_teach":
             rid, rev, sid, previous = value["target"]
+            w = self.app.workflow
             n = self._find_step(sid)
             if (
                 (rid, rev) != (self.current_id, self.current_rev)
                 or self._read_only()
                 or not n
                 or json.dumps(n["params"], sort_keys=True) != previous
+                or (
+                    "device" in value
+                    and (not w or id(w.device) != value["device"] or getattr(w, "action_generation", 0) != value.get("generation", 0))
+                )
             ):
                 return
             if n["kind"] == "move_xy":
@@ -986,12 +1048,17 @@ class RecipesPage(RecipeTools, VersionPage):
             return
         if tag == "program_point_teach":
             rid, rev, sid, key, row, previous = value["target"]
+            w = self.app.workflow
             n = self._find_step(sid)
             if (
                 (rid, rev) != (self.current_id, self.current_rev)
                 or self._read_only()
                 or not n
                 or json.dumps(n["params"][key]) != previous
+                or (
+                    "device" in value
+                    and (not w or id(w.device) != value["device"] or getattr(w, "action_generation", 0) != value.get("generation", 0))
+                )
             ):
                 return
             n["params"][key][row] = [
@@ -1012,6 +1079,12 @@ class RecipesPage(RecipeTools, VersionPage):
             return
         if not self.current_id or self._selected_step_id in (None, "__common"):
             self.validation_hint.setText("请先选择具体执行步骤，公共参数不是执行起点。")
+            return
+        if not any(
+            n.get("step_id") == self._selected_step_id
+            for n in (self._body or {}).get("program_steps", [])
+        ):
+            self.validation_hint.setText("循环内动作不可作为中途起点，请选择整个循环。")
             return
         center = self.app.pages["sequence"]
         center.select_recipe(

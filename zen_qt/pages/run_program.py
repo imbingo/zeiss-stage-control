@@ -61,6 +61,7 @@ class MeasurementView(QWidget):
         layout.addWidget(scroll, 1)
         self.planned = {}
         self.samples = {}
+        self.results = {}
         self.selector.currentIndexChanged.connect(self.redraw)
         self.redraw()
 
@@ -73,6 +74,7 @@ class MeasurementView(QWidget):
         }
         if reset:
             self.samples = {}
+            self.results = {}
             self.metrics.setText("Rx — µrad     Ry — µrad     RMS — µm")
         self.selector.blockSignals(True)
         self.selector.clear()
@@ -84,6 +86,7 @@ class MeasurementView(QWidget):
 
     def begin(self, data):
         self.samples[data["step_id"]] = []
+        self.results.pop(data["step_id"], None)
         self.metrics.setText("正在采集本次测角点，拟合结果待完成")
         i = self.selector.findData(data["step_id"])
         if i >= 0:
@@ -94,7 +97,34 @@ class MeasurementView(QWidget):
         self.samples.setdefault(data["step_id"], []).append(data)
         self.redraw()
 
+    def set_results(self, angle_results, fallback=None):
+        self.results = {}
+        for path, res in (angle_results or {}).items():
+            sid = path.split("/")[-1]
+            self.results[sid] = res
+        if fallback and not self.results and self.selector.currentData():
+            self.results[self.selector.currentData()] = fallback
+        self._refresh_metrics()
+
+    def _refresh_metrics(self):
+        sid = self.selector.currentData()
+        res = self.results.get(sid)
+        if res:
+            extra = (
+                f"    ROI {res['roi_sample_count']}"
+                if res.get("scan_mode") == "zstack" and res.get("roi_sample_count")
+                else ""
+            )
+            self.metrics.setText(
+                f"Rx {res['rx_urad']:+.3f} µrad    Ry {res['ry_urad']:+.3f} µrad    RMS {res['rms_m']*1e6:.3f} µm{extra}"
+            )
+        elif self.samples.get(sid):
+            self.metrics.setText("正在采集本次测角点，拟合结果待完成")
+        else:
+            self.metrics.setText("Rx — µrad     Ry — µrad     RMS — µm")
+
     def redraw(self, *_):
+        self._refresh_metrics()
         self.figure.clear()
         # Fixed boxes: the 3D axes ignore tight layout and used to print their
         # title over the XY plot's axis label on short windows.
@@ -603,13 +633,43 @@ class RunCenter(QWidget):
             selected = next((n for _, n in flat if n["step_id"] == self._scope), None)
             if selected is None:
                 raise ValueError("请选择可执行动作，不是公共参数")
-            # Bootstrap only the preceding Load; it is explicit in preview and validated.
+            # Bootstrap only a preceding experiment-loading step; synthesize a
+            # pure load_experiment if the earlier loader was measure_angle or measure_heights.
             previous = []
             for _, n in flat:
                 if n["step_id"] == self._scope:
                     break
                 if n["kind"] == "load_experiment":
-                    previous = [n]
+                    previous = [deepcopy(n)]
+                elif n["kind"] == "measure_angle":
+                    exp = str(n.get("params", {}).get("experiment", "")).strip()
+                    if exp:
+                        previous = [
+                            {
+                                "step_id": "L_" + n["step_id"],
+                                "kind": "load_experiment",
+                                "label": "前置加载实验 · " + exp,
+                                "params": {"experiment": exp},
+                            }
+                        ]
+                elif n["kind"] == "measure_heights":
+                    faces = n.get("params", {}).get("surfaces", [])[
+                        : n.get("params", {}).get("surface_count", 3)
+                    ]
+                    exps = [
+                        str(f.get("experiment", "")).strip()
+                        for f in faces
+                        if isinstance(f, dict) and str(f.get("experiment", "")).strip()
+                    ]
+                    if exps:
+                        previous = [
+                            {
+                                "step_id": "L_" + n["step_id"],
+                                "kind": "load_experiment",
+                                "label": "前置加载实验 · " + exps[-1],
+                                "params": {"experiment": exps[-1]},
+                            }
+                        ]
             if self._from_here:
                 index = next(
                     (i for i, n in enumerate(nodes) if n["step_id"] == self._scope),
@@ -987,10 +1047,7 @@ class RunCenter(QWidget):
             if report.get("height_scans") and report.get("steps") and report["steps"][-1]["kind"] == "measure_heights":
                 self.tabs.setCurrentWidget(self.heights)
             result = report.get("result")
-            if result:
-                self.measure.metrics.setText(
-                    f"Rx {result['rx_urad']:+.3f} µrad    Ry {result['ry_urad']:+.3f} µrad    RMS {result['rms_m']*1e6:.3f} µm"
-                )
+            self.measure.set_results(report.get("angle_results"), fallback=result)
             names = {
                 "running": "执行中",
                 "complete": "完成",

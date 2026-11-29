@@ -83,7 +83,14 @@ def check_gateway(env, report, *, xy_enabled=True):
         return
 
     channel = secure_channel(address, certificate, token)
-    device = GatewayDevice(lambda: channel, rpc_timeout=3, xy_enabled=xy_enabled)
+    allow_v1 = str(env.get("ZEN_ALLOW_FOCUS_V1", "")).strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    device = GatewayDevice(
+        lambda: channel, rpc_timeout=3, xy_enabled=xy_enabled, allow_focus_v1=allow_v1
+    )
     _report_services(channel, report, xy_enabled)
     try:
         position = device.connect()

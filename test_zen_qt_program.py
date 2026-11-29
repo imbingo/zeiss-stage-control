@@ -136,3 +136,25 @@ class ProgramUiTests(unittest.TestCase):
         self.select()
         with self.assertRaisesRegex(ValueError, "主增益"):
             self.c.build_plan()
+
+    def test_measure_angle_scan_mode_toggle_shows_interval_and_roi_area_px(self):
+        step = self.p._body["program_steps"][0]
+        self.assertEqual(step["kind"], "measure_angle")
+        self.p._selected_step_id = step["step_id"]
+        self.p.refresh_params()
+        self.assertNotIn("interval_um", self.p.param_edits)
+        self.assertNotIn("roi_area_px", self.p.param_edits)
+        step["params"]["scan_mode"] = "zstack"
+        self.p.refresh_params()
+        self.assertIn("interval_um", self.p.param_edits)
+        self.assertIn("roi_area_px", self.p.param_edits)
+        self.p.param_edits["interval_um"].setText("1.0")
+        self.p.param_edits["roi_area_px"].setText("100")
+        self.p.mark_dirty()
+        self.assertTrue(self.p.save_new_version())
+        self.select()
+        plan = self.c.build_plan()
+        self.assertEqual(plan.steps[0]["params"]["scan_mode"], "zstack")
+        self.assertEqual(plan.steps[0]["params"]["interval_um"], 1.0)
+        self.assertEqual(plan.steps[0]["params"]["roi_area_px"], 100)
+

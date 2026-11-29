@@ -334,13 +334,21 @@ class RecipeLibrary:
             raise ValueError("单步试运行不能放行完整配方")
         fingerprints = report.get("experiment_fingerprints", {})
         required_experiments = True
+        declared_experiments = set()
         if "program_steps" in version["body"]:
             from zen_steps import flatten
             required_experiments = any(n["kind"] in ("load_experiment", "measure_angle", "autofocus", "zstack", "capture_upper", "capture_lower") for _, n in flatten(version["body"]["program_steps"]))
+            for _, n in flatten(version["body"]["program_steps"]):
+                if n["kind"] in ("load_experiment", "measure_angle"):
+                    exp_name = str(n.get("params", {}).get("experiment", "")).strip()
+                    if exp_name:
+                        declared_experiments.add(exp_name)
         if "program_steps" in version["body"]:
             from zen_heights import validate_height_trial
             validate_height_trial(version["body"], report)
-        if required_experiments and not fingerprints:
+        if (required_experiments and not fingerprints) or not (
+            declared_experiments <= set(fingerprints)
+        ):
             raise ValueError("试运行没有完整实验指纹")
         version["validation"] = {
             "state": "field_trial_passed",

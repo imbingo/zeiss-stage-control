@@ -403,6 +403,7 @@ class GatewayMarkMixin:
                 df_method = "zen_api.lm.acquisition.v1.DefiniteFocusService.FindSurface"
                 if getattr(self, 'allow_definite_focus', False) and self._definite_focus() is not None \
                         and not self.capabilities.unsupported(df_method):
+                    self._prepared_af = (self._experiment_id, 'definite_focus')
                     return {"experiment_id": self._experiment_id, "af_engine": "definite_focus"}
                 if not getattr(self, 'allow_unverified_af', False):
                     raise MarkCapabilityError(

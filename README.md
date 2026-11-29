@@ -1,5 +1,7 @@
 # LSM测量工作站
 
+V2.13.0：[Z-stack 高斯峰值拟合定 Z 与双模式测角／多面高度扫描](docs/zstack-data/README.md)。
+
 V2.12.0：[Z-stack 图像与逐层 Z 数据接入](docs/zstack-data/README.md)。
 
 V2.11.0：[两面／三面高度扫描与层间高度差](docs/lsm-v2.11/README.md)。

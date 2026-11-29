@@ -174,7 +174,21 @@ class ProgramDevice:
             lambda: self.d.prepare_loaded_autofocus(low, high),
             settings=True,
         )
-        if (
+        unverified_allowed = (
+            isinstance(result, dict)
+            and (
+                (
+                    getattr(self.d, "allow_definite_focus", False)
+                    and result.get("af_engine") == "definite_focus"
+                )
+                or (
+                    getattr(self.d, "allow_unverified_af", False)
+                    and result.get("af_range")
+                    in ("experiment_stored_unverified", "written_unverified_readback")
+                )
+            )
+        )
+        if not unverified_allowed and (
             not isinstance(result, dict)
             or abs(result.get("lower_m", float("inf")) - low)
             > self.c["z_tolerance_um"] * 1e-6
@@ -187,11 +201,156 @@ class ProgramDevice:
         )
         _, actual = self.same(before, z=False)
         if (
-            not low <= value <= high
+            (not unverified_allowed and not low <= value <= high)
             or abs(actual - value) > self.c["z_tolerance_um"] * 1e-6
         ):
             raise ValueError("AF 结果越界或与 Z 不一致")
         return actual * 1e6
+
+    def zstack_gaussian(
+        self,
+        name,
+        center_um,
+        half_um,
+        interval_um,
+        roi_area_px,
+        timeout_s,
+        output_name,
+        folders,
+    ):
+        import numpy as np
+        from zen_stack_data import (
+            fit_zstack_gaussian,
+            save_gaussian_result,
+            write_stack_xml,
+        )
+
+        before = self.position()
+        center = before[1] * 1e6 if center_um is None else float(center_um)
+        first = center - float(half_um)
+        last = center + float(half_um)
+        interval = float(interval_um)
+        self.target(first * 1e-6)
+        self.target(last * 1e-6)
+        expected_count = round(abs(last - first) / interval) + 1
+        if not 3 <= expected_count <= 4096:
+            raise ValueError("Z-stack 高斯拟合至少需要 3 个等距层")
+        frames = self.action(
+            "capture_zstack_gaussian",
+            {
+                "experiment": name,
+                "center_um": center,
+                "first_um": first,
+                "last_um": last,
+                "interval_um": interval,
+                "roi_area_px": int(round(float(roi_area_px))),
+                "timeout_s": float(timeout_s),
+            },
+            lambda: self.d.capture_stack(
+                first * 1e-6,
+                last * 1e-6,
+                interval * 1e-6,
+                float(timeout_s),
+                self.w._stop,
+                output_name,
+            ),
+            motion=True,
+        )
+        xy, actual_z = self.same(before, z=False)
+        if len(frames) != expected_count:
+            raise ValueError("Z-stack 层数不完整")
+        geometry = None
+        planes_meta = []
+        arrays = []
+        z_list = []
+        for idx, frame in enumerate(frames):
+            arr = frame.array()
+            if arr.ndim != 2:
+                raise ValueError("Z-stack 高斯拟合要求二维单通道灰度图像")
+            target_m = (first + (1 if last > first else -1) * interval * idx) * 1e-6
+            if abs(frame.xyz_m[2] - target_m) > self.c["z_tolerance_um"] * 1e-6:
+                raise ValueError("Z-stack 层位置不一致")
+            if geometry and not frame.matches_geometry(geometry):
+                raise ValueError("Z-stack 层图像几何不一致")
+            if self.w.xy_enabled and (
+                not frame.xy_verified
+                or hypot(
+                    frame.xyz_m[0] - before[0][0], frame.xyz_m[1] - before[0][1]
+                )
+                > self.c["xy_tolerance_um"] * 1e-6
+            ):
+                raise ValueError("Z-stack 图像 XY 不一致")
+            geometry = frame
+            arrays.append(arr)
+            z_list.append(frame.xyz_m[2] * 1e6)
+            planes_meta.append(
+                {"index": idx, "z_m": frame.xyz_m[2], "path": f"z_{idx:04d}.tif"}
+            )
+        pixels_zyx = np.stack(arrays)
+        z_um_arr = np.asarray(z_list, dtype=np.float64)
+        stage_xy_um = (xy[0] * 1e6, xy[1] * 1e6) if xy is not None else (None, None)
+        fit_result = fit_zstack_gaussian(
+            pixels_zyx,
+            z_um_arr,
+            scale_x_um=geometry.scale_x_m * 1e6,
+            scale_y_um=geometry.scale_y_m * 1e6,
+            roi_area_px=roi_area_px,
+            stage_xy_um=stage_xy_um,
+        )
+        peak_z_um = float(fit_result["z_um"])
+        if not min(first, last) <= peak_z_um <= max(first, last):
+            raise ValueError("Z-stack 高斯拟合峰值超出扫描区间")
+        z_source = (
+            "simulation" if self.w.simulated else "api_frame_stage_position_z"
+        )
+        run_id = self.w.sequence_run_path.name if self.w.sequence_run_path else ""
+        summary = None
+        for folder in folders:
+            folder = Path(folder)
+            folder.mkdir(parents=True, exist_ok=True)
+            for idx, frame in enumerate(frames):
+                file = folder / f"z_{idx:04d}.tif"
+                if not file.exists():
+                    write_tiff(file, frame, {"run_id": run_id, "z_index": idx})
+            xml_path = folder / "stack.xml"
+            if not xml_path.exists():
+                write_stack_xml(
+                    xml_path,
+                    [
+                        {"file": item["path"], "z_um": item["z_m"] * 1e6}
+                        for item in planes_meta
+                    ],
+                    width=geometry.width,
+                    height=geometry.height,
+                    scale_x_um=geometry.scale_x_m * 1e6,
+                    scale_y_um=geometry.scale_y_m * 1e6,
+                    z_source=z_source,
+                )
+            summary = save_gaussian_result(
+                folder, fit_result, pixels=pixels_zyx, z_um=z_um_arr
+            )
+            write_json(
+                folder / "stack.json",
+                {
+                    "axes": "ZYX",
+                    "planes": planes_meta,
+                    "complete": True,
+                    "gaussian_fit": {
+                        "z_um": peak_z_um,
+                        "median_z_um": fit_result["median_z_um"],
+                        "roi_area_px": fit_result["roi_area_px"],
+                        "roi_side_px": fit_result["roi_side_px"],
+                        "roi_count": fit_result["roi_count"],
+                        "valid_roi_count": fit_result["valid_roi_count"],
+                        "roi_csv": "roi_gaussian.csv",
+                    },
+                },
+            )
+        self.log[-1].update(
+            state="confirmed",
+            readback={"xy_m": xy, "z_m": actual_z, "gaussian_peak_z_um": peak_z_um},
+        )
+        return fit_result, summary
 
 
 def execute_program(w, plan, output, session, preflight):
@@ -243,12 +402,13 @@ def execute_program(w, plan, output, session, preflight):
             raise InterruptedError("停止后续步骤，不自动返回或重试")
 
     def resolve(value, point):
-        if isinstance(value, str) and value.startswith("@"):
-            sid, key = value[1:].split(".")
+        if isinstance(value, str) and value.strip().startswith("@"):
+            token = value.strip()
+            sid, key = token[1:].split(".")
             if sid == "point":
                 return numeric(point.get(key), "当前点引用", allow_ref=False)
             if sid not in outputs or key not in outputs[sid]:
-                raise ValueError("缺少本次运行的前置结果 " + value)
+                raise ValueError("缺少本次运行的前置结果 " + token)
             return outputs[sid][key]
         return value
 
@@ -355,14 +515,17 @@ def execute_program(w, plan, output, session, preflight):
             elif kind == "measure_angle":
                 fingerprint(p["experiment"])
                 rows = []
+                roi_fit_rows = []
+                scan_mode = p.get("scan_mode", "af")
 
                 w.events.put(
-                    ("measurement_begin", {"step_id": sid, "points_um": p["points_um"]})
+                    ("measurement_begin", {"step_id": sid, "points_um": p["points_um"], "scan_mode": scan_mode})
                 )
                 from zen_scan_path import checked_prediction, prediction_order, predict_z
                 predictive = bool(p.get("predict_plane"))
                 prescan, order = prediction_order(len(p["points_um"]), p.get("prescan_indices", []), predictive)
                 model = None
+                step_tag = path.replace("/", "_")
                 for sequence_index, point_index in enumerate(order, 1):
                     index = point_index + 1
                     pointrow = p["points_um"][point_index]
@@ -377,7 +540,8 @@ def execute_program(w, plan, output, session, preflight):
                         event()
                     phase_count = sequence_index if phase != "fine" else sequence_index-4
                     phase_total = 4 if phase == "prescan" else len(order)-4 if phase == "fine" else len(order)
-                    w.events.put(("state", "自动任务", index, f"{'预扫描' if phase == 'prescan' else '精扫描' if phase == 'fine' else '测角'} {phase_count}/{phase_total}"))
+                    mode_label = "Z-stack" if scan_mode == "zstack" else "测角"
+                    w.events.put(("state", "自动任务", index, f"{'预扫描' if phase == 'prescan' else '精扫描' if phase == 'fine' else mode_label} {phase_count}/{phase_total}"))
                     checkpoint()
                     safe = float(plan.common["safe_z_um"]) * 1e-6
                     before_xy = device.move_xy(
@@ -393,9 +557,65 @@ def execute_program(w, plan, output, session, preflight):
                     half = float(p["prescan_half_um"] if phase == "prescan" else p["half_um"])
                     timeout = float(p["prescan_timeout_s"] if phase == "prescan" else p["timeout_s"])
                     started_af = monotonic()
-                    z_um = device.autofocus(experiment, z, half, timeout)
-                    af_elapsed = monotonic()-started_af
-                    xy, actual = device.position()
+                    stack_info = None
+                    if scan_mode == "zstack":
+                        interval_um = float(p.get("interval_um", 1))
+                        roi_area_px = int(round(float(p.get("roi_area_px", 100))))
+                        out_folder = image_root / f"{step_tag}_zstack" / f"point_{index:04d}"
+                        rec_folder = parent.path / "angle_stacks" / step_tag / f"point_{index:04d}"
+                        fit_res, fit_summary = device.zstack_gaussian(
+                            experiment,
+                            z,
+                            half,
+                            interval_um,
+                            roi_area_px,
+                            timeout,
+                            f"angle_{parent.path.name}_{step_tag}_p{index:04d}",
+                            (out_folder, rec_folder),
+                        )
+                        af_elapsed = monotonic() - started_af
+                        xy, _ = device.position()
+                        z_um = float(fit_res["z_um"])
+                        actual = z_um * 1e-6
+                        for roi_idx, (rx_um, ry_um, rz_um) in enumerate(
+                            fit_res["valid_xyz_um"], 1
+                        ):
+                            roi_coord_m = (float(rx_um) * 1e-6, float(ry_um) * 1e-6)
+                            roi_fit_rows.append(
+                                PointRecord(
+                                    len(roi_fit_rows) + 1,
+                                    roi_coord_m,
+                                    roi_coord_m,
+                                    roi_coord_m,
+                                    float(rz_um) * 1e-6,
+                                    "ok",
+                                )
+                            )
+                        stack_info = {
+                            "stack_directory": str(out_folder),
+                            "record_stack_directory": str(rec_folder),
+                            "interval_um": interval_um,
+                            "roi_area_px": fit_res["roi_area_px"],
+                            "roi_side_px": fit_res["roi_side_px"],
+                            "roi_count": fit_res["roi_count"],
+                            "valid_roi_count": fit_res["valid_roi_count"],
+                            "median_z_um": fit_res["median_z_um"],
+                        }
+                        report.setdefault("stacks", []).append(
+                            {
+                                "step_id": sid,
+                                "point_index": index,
+                                "path": str(out_folder),
+                                "planes": fit_res["image_shape"][0],
+                                "roi_area_px": fit_res["roi_area_px"],
+                                "valid_roi_count": fit_res["valid_roi_count"],
+                                "z_um": z_um,
+                            }
+                        )
+                    else:
+                        z_um = device.autofocus(experiment, z, half, timeout)
+                        af_elapsed = monotonic()-started_af
+                        xy, actual = device.position()
                     row = PointRecord(
                         index,
                         (float(pointrow[0]) * 1e-6, float(pointrow[1]) * 1e-6),
@@ -412,6 +632,7 @@ def execute_program(w, plan, output, session, preflight):
                         "index": index,
                         "execution_index": sequence_index,
                         "phase": phase,
+                        "scan_mode": scan_mode,
                         "search_center_um": z,
                         "af_half_um": half,
                         "af_timeout_s": timeout,
@@ -422,13 +643,21 @@ def execute_program(w, plan, output, session, preflight):
                         "z_um": actual*1e6,
                         "af_verified_z_um": z_um,
                     }
+                    if stack_info:
+                        item.update(stack_info)
                     report["measurements"].append(item)
                     w.events.put(("measurement_point", item))
                     event()
                 if predictive and model is None:
                     model = checked_prediction([(r.before_af[0]*1e6, r.before_af[1]*1e6, r.z*1e6) for r in rows], [], float(p["half_um"]), float(p["max_prediction_residual_um"]), device.target)
                     report.setdefault("prediction_models", {})[path] = deepcopy(model)
-                result = w.fit(tuple(rows))
+                fit_source = tuple(roi_fit_rows) if scan_mode == "zstack" and len(roi_fit_rows) >= 3 else tuple(rows)
+                result = dict(w.fit(fit_source))
+                result["scan_mode"] = scan_mode
+                result["point_count"] = len(rows)
+                if scan_mode == "zstack":
+                    result["roi_sample_count"] = len(roi_fit_rows)
+                    result["roi_area_px"] = int(round(float(p.get("roi_area_px", 100))))
                 out = {
                     "rx_urad": result["rx_urad"],
                     "ry_urad": result["ry_urad"],
@@ -437,6 +666,7 @@ def execute_program(w, plan, output, session, preflight):
                 report["result"] = result
                 report.setdefault("angle_results", {})[path] = deepcopy(result)
                 write_json(parent.path / "angle_result.json", result)
+                write_json(parent.path / f"angle_result_{step_tag}.json", result)
                 device.move_z(float(plan.common["safe_z_um"]) * 1e-6)
             elif kind == "angle_gate":
                 source = outputs.get(p["source"])
