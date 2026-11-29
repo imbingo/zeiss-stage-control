@@ -280,6 +280,25 @@ class StackDataTests(unittest.TestCase):
         self.assertAlmostEqual(b0["x_um"], stage_x - 5.0 * scale_x)
         self.assertAlmostEqual(b0["y_um"], stage_y - 5.0 * scale_y)
 
+        registered = fit_zstack_gaussian(
+            stack,
+            z_um,
+            scale_x_um=scale_x,
+            scale_y_um=scale_y,
+            roi_area_px=100,
+            stage_xy_um=(stage_x, stage_y),
+            xy_registration={
+                "xx": 0, "xy": -1, "yx": -1, "yy": 0,
+                "offset_x_um": 3, "offset_y_um": -7,
+            },
+        )
+        self.assertEqual(registered["xy_coordinate_system"], "stage_calibrated")
+        self.assertAlmostEqual(registered["z_um"], res_block["z_um"])
+        np.testing.assert_allclose(
+            registered["valid_xyz_um"][0],
+            [stage_x + 3 + 5 * scale_y, stage_y - 7 + 5 * scale_x, b0["z_um"]],
+        )
+
         out_dir = self.root / "gaussian_saved"
         save_gaussian_result(out_dir, res_block, pixels=stack, z_um=z_um)
         self.assertTrue((out_dir / "roi_gaussian.csv").is_file())
@@ -289,7 +308,48 @@ class StackDataTests(unittest.TestCase):
             np.load(out_dir / "roi_xyz_um.npy", allow_pickle=False).shape, (4, 3)
         )
 
+    def test_optional_registration_offsets_accept_blanks(self):
+        from zen_stack_data import normalize_xy_registration
+
+        mapping = {"xx": 0, "xy": 1, "yx": -1, "yy": 0, "offset_x_um": "  ", "offset_y_um": None}
+        normalized = normalize_xy_registration(mapping)
+        self.assertEqual(normalized["offset_x_um"], 0.0)
+        self.assertEqual(normalized["offset_y_um"], 0.0)
+        with self.assertRaisesRegex(ValueError, "xx"):
+            normalize_xy_registration({**mapping, "xx": ""})
+
+    def test_unregistered_center_z_uses_local_plane_with_uneven_roi_coverage(self):
+        from zen_stack_data import fit_zstack_gaussian
+
+        z = np.arange(91.0, 110.0)
+        y, x = np.indices((5, 5), dtype=float)
+        true_z = 100 + 0.8 * (x - 2) + 0.2 * (y - 2)
+        stack = (500 + 40000 * np.exp(-0.5 * ((z[:, None, None] - true_z) / 1.2) ** 2)).astype(np.uint16)
+        stack[:, :, :2] = 500
+        result = fit_zstack_gaussian(
+            stack, z, scale_x_um=1, scale_y_um=1, roi_area_px=1, estimate_image_center=True,
+        )
+        self.assertEqual(result["xy_coordinate_system"], "image_relative")
+        self.assertEqual(result["valid_roi_count"], 15)
+        self.assertEqual(result["center_z_method"], "image_center_plane")
+        self.assertAlmostEqual(result["z_um"], 100, delta=0.03)
+        self.assertGreater(result["median_z_um"], 100.5)
+
+        stack[:, :, 2] = 500
+        result = fit_zstack_gaussian(
+            stack, z, scale_x_um=1, scale_y_um=1, roi_area_px=1, estimate_image_center=True,
+        )
+        self.assertEqual(result["valid_roi_count"], 10)
+        self.assertEqual(result["center_z_method"], "roi_median")
+        self.assertEqual(result["z_um"], result["median_z_um"])
+        self.assertGreater(result["z_um"], 101)
+
+        stack[:, :, 3] = 500
+        result = fit_zstack_gaussian(
+            stack, z, scale_x_um=1, scale_y_um=1, roi_area_px=1, estimate_image_center=True,
+        )
+        self.assertEqual(result["z_um"], result["median_z_um"])
+
 
 if __name__ == "__main__":
     unittest.main()
-

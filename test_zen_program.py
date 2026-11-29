@@ -52,7 +52,7 @@ class ProgramTests(unittest.TestCase):
             preflight=kw.get("preflight", {}),
             confirmed=True,
         )
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + kw.get("wait_s", 10)
         while self.w.busy and time.monotonic() < deadline:
             time.sleep(0.005)
         self.assertFalse(self.w.busy)
@@ -455,6 +455,7 @@ class PredictiveProgramTests(unittest.TestCase):
             prescan_timeout_s=20,
             timeout_s=10,
             max_prediction_residual_um=0.5,
+            zstack_xy_registration={"xx": 1, "xy": 0, "yx": 0, "yy": 1},
         )
         b = body([step])
         plan = validate_program(b)
@@ -505,6 +506,13 @@ class PredictiveProgramTests(unittest.TestCase):
         self.assertAlmostEqual(r["result"]["rx_urad"], -1000.0, delta=5.0)
         self.assertAlmostEqual(r["result"]["ry_urad"], -2000.0, delta=5.0)
         self.assertEqual(len(r["result"]["residuals_m"]), 5 * 108)
+        self.assertEqual(r["result"]["fit_source"], "registered_roi")
+        self.assertEqual(r["result"]["zstack_xy_registration"], {
+            "xx": 1.0, "xy": 0.0, "yx": 0.0, "yy": 1.0,
+            "offset_x_um": 0.0, "offset_y_um": 0.0,
+        })
+        self.assertEqual(fit_meta["xy_coordinate_system"], "stage_calibrated")
+        self.assertEqual(fit_meta["xy_registration"], r["result"]["zstack_xy_registration"])
 
     def test_zstack_mode_per_pixel_gaussian_fit_single_region(self):
         step = make_step(
@@ -519,11 +527,40 @@ class PredictiveProgramTests(unittest.TestCase):
             roi_area_px=1,
             timeout_s=10,
         )
-        r = self.execute(body([step]))
+        del step["params"]["zstack_xy_registration"]
+        r = self.execute(body([step]), wait_s=45)
         self.assertEqual(r["state"], "complete", r.get("error"))
         self.assertEqual(self.d.af_attempts, 0)
         self.assertEqual(r["measurements"][0]["roi_side_px"], 1)
         self.assertEqual(r["measurements"][0]["valid_roi_count"], 128 * 96)
         self.assertAlmostEqual(r["result"]["rx_urad"], -1000.0, delta=5.0)
         self.assertAlmostEqual(r["result"]["ry_urad"], -2000.0, delta=5.0)
+        self.assertEqual(len(r["result"]["residuals_m"]), 4)
+        self.assertEqual(r["result"]["fit_source"], "stage_points")
+        self.assertIsNone(r["result"]["zstack_xy_registration"])
+        folder = Path(r["measurements"][0]["stack_directory"])
+        fit_meta = json.loads((folder / "gaussian_fit.json").read_text(encoding="utf-8"))
+        self.assertEqual(fit_meta["xy_coordinate_system"], "image_relative")
+        self.assertEqual(fit_meta["center_z_method"], "image_center_plane")
+        self.assertEqual(r["measurements"][0]["center_z_method"], "image_center_plane")
+        self.assertIsNone(fit_meta["stage_x_um"])
+        self.assertIsNone(fit_meta["stage_y_um"])
 
+    def test_invalid_zstack_angle_registration_is_rejected_before_motion(self):
+        step = make_step(
+            "measure_angle",
+            scan_mode="zstack",
+            experiment="Demo AF",
+            z_um=100,
+            points_um=[[0, 0], [100, 0], [0, 100]],
+        )
+        for mapping in (
+            {"xx": 1, "xy": 1, "yx": 1, "yy": 1},
+            {"xx": "nan", "xy": 0, "yx": 0, "yy": 1},
+            {"xx": 1, "xy": 0, "yy": 1},
+        ):
+            with self.subTest(mapping=mapping):
+                step["params"]["zstack_xy_registration"] = mapping
+                with self.assertRaisesRegex(ValueError, "XY 配准"):
+                    validate_program(body([step]))
+        self.assertEqual(self.d.moves, [])

@@ -105,6 +105,34 @@ def roi_block_side(roi_area_px):
     return max(1, int(round(int(round(area)) ** 0.5)))
 
 
+def normalize_xy_registration(value):
+    if value is None:
+        return None
+    matrix = ("xx", "xy", "yx", "yy")
+    offsets = ("offset_x_um", "offset_y_um")
+    if not isinstance(value, dict) or not set(matrix) <= value.keys() <= set(matrix + offsets):
+        raise ValueError("图像到设备 XY 配准须包含 xx、xy、yx、yy，可选 X/Y 中心偏移")
+    result = {}
+    for key in matrix + offsets:
+        raw = value.get(key, 0)
+        if key in offsets and (raw is None or (isinstance(raw, str) and not raw.strip())):
+            raw = 0
+        try:
+            number = float(raw) if not isinstance(raw, bool) else float("nan")
+        except (TypeError, ValueError, OverflowError):
+            number = float("nan")
+        if not isfinite(number):
+            raise ValueError(f"图像到设备 XY 配准：{key} 须为有限数字")
+        result[key] = number
+    scale = max(abs(result[key]) for key in matrix)
+    if not scale:
+        raise ValueError("图像到设备 XY 配准矩阵不可逆")
+    xx, xy, yx, yy = (result[key] / scale for key in matrix)
+    if abs(xx * yy - xy * yx) <= 1e-12:
+        raise ValueError("图像到设备 XY 配准矩阵不可逆或接近奇异")
+    return result
+
+
 def fit_zstack_gaussian(
     images_zyx,
     z_um,
@@ -113,15 +141,17 @@ def fit_zstack_gaussian(
     scale_y_um,
     roi_area_px=100,
     stage_xy_um=(None, None),
+    xy_registration=None,
+    estimate_image_center=False,
 ):
     """Per-ROI axial Gaussian peak Z fitting with pixel-calibrated XY offsets.
 
     - `roi_area_px`: target pixel count per ROI block (1 -> 1x1 pixel,
       100 -> 10x10 pixel block; non-squares use round(sqrt(N)) x round(sqrt(N))).
-    - Image center `((W - 1) / 2, (H - 1) / 2)` is defined as the stage axis
-      coordinates `(stage_x_um, stage_y_um)` when capturing the stack.
-    - Each ROI center offset in pixels `(dx_px, dy_px)` is multiplied by
-      `(scale_x_um, scale_y_um)` to produce `dx_um, dy_um` and `(x_um, y_um)`.
+    - ROI offsets in calibrated image µm are relative to the image center.
+    - A supplied registration maps those offsets to stage axes and applies
+      its center offset to the given stage position. Without registration,
+      callers that supply a stage position explicitly assume aligned axes.
     """
     pixels = np.asarray(images_zyx)
     z = np.asarray(z_um, dtype=np.float64)
@@ -157,6 +187,9 @@ def fit_zstack_gaussian(
             raise ValueError("轴组 XY 坐标不是有限数值")
     elif stage_x is not None or stage_y is not None:
         raise ValueError("轴组 XY 坐标不完整")
+    registration = normalize_xy_registration(xy_registration)
+    if registration is not None and not has_stage_xy:
+        raise ValueError("图像到设备 XY 配准需要实测设备 XY")
 
     order = np.argsort(z)
     z_sorted = z[order]
@@ -192,8 +225,18 @@ def fit_zstack_gaussian(
     dy_px = row_center - img_center_y
     dx_um = dx_px * float(scale_x_um)
     dy_um = dy_px * float(scale_y_um)
-    x_um = (stage_x + dx_um) if has_stage_xy else None
-    y_um = (stage_y + dy_um) if has_stage_xy else None
+    if registration is not None:
+        x_um = stage_x + registration["offset_x_um"] + registration["xx"] * dx_um + registration["xy"] * dy_um
+        y_um = stage_y + registration["offset_y_um"] + registration["yx"] * dx_um + registration["yy"] * dy_um
+        if not np.isfinite(x_um).all() or not np.isfinite(y_um).all():
+            raise ValueError("图像到设备 XY 配准结果无效")
+        xy_coordinate_system = "stage_calibrated"
+    elif has_stage_xy:
+        x_um, y_um = stage_x + dx_um, stage_y + dy_um
+        xy_coordinate_system = "stage_assumed_aligned"
+    else:
+        x_um = y_um = None
+        xy_coordinate_system = "image_relative"
 
     n_rois = profiles.shape[1]
     baseline = np.min(profiles, axis=0)
@@ -275,18 +318,18 @@ def fit_zstack_gaussian(
         raise ValueError("Z-stack 高斯拟合未找到有效峰值平面（信号平坦或峰值位于边界层）")
 
     valid_z = peak_z[valid]
-    if has_stage_xy and np.count_nonzero(valid) >= 3:
-        # Evaluate Z at image center (dx=0, dy=0) via local plane fit when 2D span exists,
-        # falling back to median of valid ROI peak Zs for 1D/single-ROI geometry.
+    median_z_um = float(np.median(valid_z))
+    center_z_um = median_z_um
+    center_z_method = "roi_median"
+    if (has_stage_xy or estimate_image_center) and valid_z.size >= 3:
         vx = dx_um[valid]
         vy = dy_um[valid]
-        design = np.column_stack((vx, vy, np.ones(vx.size)))
-        coeffs, _, rank, _ = np.linalg.lstsq(design, valid_z, rcond=None)
-        center_z_um = float(coeffs[2]) if rank == 3 and isfinite(coeffs[2]) else float(np.median(valid_z))
-    else:
-        center_z_um = float(np.median(valid_z))
-    if not z_min <= center_z_um <= z_max:
-        center_z_um = float(np.median(valid_z))
+        if vx.min() <= 0 <= vx.max() and vy.min() <= 0 <= vy.max():
+            design = np.column_stack((vx, vy, np.ones(vx.size)))
+            coeffs, _, rank, _ = np.linalg.lstsq(design, valid_z, rcond=None)
+            if rank == 3 and z_min <= coeffs[2] <= z_max:
+                center_z_um = float(coeffs[2])
+                center_z_method = "image_center_plane"
 
     rois = []
     for i in range(n_rois):
@@ -333,8 +376,11 @@ def fit_zstack_gaussian(
         scale_y_um=float(scale_y_um),
         stage_x_um=stage_x,
         stage_y_um=stage_y,
+        xy_coordinate_system=xy_coordinate_system,
+        xy_registration=registration,
         z_um=float(center_z_um),
-        median_z_um=float(np.median(valid_z)),
+        center_z_method=center_z_method,
+        median_z_um=median_z_um,
         mean_z_um=float(np.mean(valid_z)),
         min_z_um=float(np.min(valid_z)),
         max_z_um=float(np.max(valid_z)),
@@ -720,4 +766,3 @@ def export_stack(stack, destination, *, roi_area_px=None, stage_xy_um=(None, Non
         if temporary.exists():
             shutil.rmtree(temporary)
     return destination
-

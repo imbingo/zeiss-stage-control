@@ -217,6 +217,10 @@ class ProgramDevice:
         timeout_s,
         output_name,
         folders,
+        *,
+        use_stage_xy=True,
+        xy_registration=None,
+        estimate_image_center=False,
     ):
         import numpy as np
         from zen_stack_data import (
@@ -288,7 +292,7 @@ class ProgramDevice:
             )
         pixels_zyx = np.stack(arrays)
         z_um_arr = np.asarray(z_list, dtype=np.float64)
-        stage_xy_um = (xy[0] * 1e6, xy[1] * 1e6) if xy is not None else (None, None)
+        stage_xy_um = (xy[0] * 1e6, xy[1] * 1e6) if use_stage_xy and xy is not None else (None, None)
         fit_result = fit_zstack_gaussian(
             pixels_zyx,
             z_um_arr,
@@ -296,6 +300,8 @@ class ProgramDevice:
             scale_y_um=geometry.scale_y_m * 1e6,
             roi_area_px=roi_area_px,
             stage_xy_um=stage_xy_um,
+            xy_registration=xy_registration,
+            estimate_image_center=estimate_image_center,
         )
         peak_z_um = float(fit_result["z_um"])
         if not min(first, last) <= peak_z_um <= max(first, last):
@@ -337,11 +343,14 @@ class ProgramDevice:
                     "complete": True,
                     "gaussian_fit": {
                         "z_um": peak_z_um,
+                        "center_z_method": fit_result["center_z_method"],
                         "median_z_um": fit_result["median_z_um"],
                         "roi_area_px": fit_result["roi_area_px"],
                         "roi_side_px": fit_result["roi_side_px"],
                         "roi_count": fit_result["roi_count"],
                         "valid_roi_count": fit_result["valid_roi_count"],
+                        "xy_coordinate_system": fit_result["xy_coordinate_system"],
+                        "xy_registration": fit_result["xy_registration"],
                         "roi_csv": "roi_gaussian.csv",
                     },
                 },
@@ -516,7 +525,9 @@ def execute_program(w, plan, output, session, preflight):
                 fingerprint(p["experiment"])
                 rows = []
                 roi_fit_rows = []
+                roi_sample_count = 0
                 scan_mode = p.get("scan_mode", "af")
+                registration = p.get("zstack_xy_registration") if scan_mode == "zstack" else None
 
                 w.events.put(
                     ("measurement_begin", {"step_id": sid, "points_um": p["points_um"], "scan_mode": scan_mode})
@@ -572,25 +583,28 @@ def execute_program(w, plan, output, session, preflight):
                             timeout,
                             f"angle_{parent.path.name}_{step_tag}_p{index:04d}",
                             (out_folder, rec_folder),
+                            use_stage_xy=registration is not None,
+                            xy_registration=registration,
+                            estimate_image_center=True,
                         )
                         af_elapsed = monotonic() - started_af
                         xy, _ = device.position()
                         z_um = float(fit_res["z_um"])
                         actual = z_um * 1e-6
-                        for roi_idx, (rx_um, ry_um, rz_um) in enumerate(
-                            fit_res["valid_xyz_um"], 1
-                        ):
-                            roi_coord_m = (float(rx_um) * 1e-6, float(ry_um) * 1e-6)
-                            roi_fit_rows.append(
-                                PointRecord(
-                                    len(roi_fit_rows) + 1,
-                                    roi_coord_m,
-                                    roi_coord_m,
-                                    roi_coord_m,
-                                    float(rz_um) * 1e-6,
-                                    "ok",
+                        roi_sample_count += fit_res["valid_roi_count"]
+                        if registration is not None:
+                            for rx_um, ry_um, rz_um in fit_res["valid_xyz_um"]:
+                                roi_coord_m = (float(rx_um) * 1e-6, float(ry_um) * 1e-6)
+                                roi_fit_rows.append(
+                                    PointRecord(
+                                        len(roi_fit_rows) + 1,
+                                        roi_coord_m,
+                                        roi_coord_m,
+                                        roi_coord_m,
+                                        float(rz_um) * 1e-6,
+                                        "ok",
+                                    )
                                 )
-                            )
                         stack_info = {
                             "stack_directory": str(out_folder),
                             "record_stack_directory": str(rec_folder),
@@ -600,6 +614,8 @@ def execute_program(w, plan, output, session, preflight):
                             "roi_count": fit_res["roi_count"],
                             "valid_roi_count": fit_res["valid_roi_count"],
                             "median_z_um": fit_res["median_z_um"],
+                            "center_z_method": fit_res["center_z_method"],
+                            "roi_xy_coordinate_system": fit_res["xy_coordinate_system"],
                         }
                         report.setdefault("stacks", []).append(
                             {
@@ -610,6 +626,7 @@ def execute_program(w, plan, output, session, preflight):
                                 "roi_area_px": fit_res["roi_area_px"],
                                 "valid_roi_count": fit_res["valid_roi_count"],
                                 "z_um": z_um,
+                                "center_z_method": fit_res["center_z_method"],
                             }
                         )
                     else:
@@ -651,12 +668,13 @@ def execute_program(w, plan, output, session, preflight):
                 if predictive and model is None:
                     model = checked_prediction([(r.before_af[0]*1e6, r.before_af[1]*1e6, r.z*1e6) for r in rows], [], float(p["half_um"]), float(p["max_prediction_residual_um"]), device.target)
                     report.setdefault("prediction_models", {})[path] = deepcopy(model)
-                fit_source = tuple(roi_fit_rows) if scan_mode == "zstack" and len(roi_fit_rows) >= 3 else tuple(rows)
-                result = dict(w.fit(fit_source))
+                result = dict(w.fit(tuple(roi_fit_rows if registration is not None else rows)))
                 result["scan_mode"] = scan_mode
                 result["point_count"] = len(rows)
                 if scan_mode == "zstack":
-                    result["roi_sample_count"] = len(roi_fit_rows)
+                    result["fit_source"] = "registered_roi" if registration is not None else "stage_points"
+                    result["zstack_xy_registration"] = deepcopy(registration)
+                    result["roi_sample_count"] = roi_sample_count
                     result["roi_area_px"] = int(round(float(p.get("roi_area_px", 100))))
                 out = {
                     "rx_urad": result["rx_urad"],
