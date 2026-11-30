@@ -365,16 +365,15 @@ def fit_zstack_gaussian(
     peak_z = np.where(in_bracket, peak_z, z1)
     sigma_um = np.where(in_bracket, np.sqrt(-0.5 / safe_a2), 0.0)
     valid = in_bracket & (peak_z >= z_min) & (peak_z <= z_max)
-    rejection_counts = {}
+    reason = np.where(valid, "", "invalid_fit")
     if peak_quality is not None:
-        reason = np.where(quality_reason != "", quality_reason, np.where(valid, "", "invalid_fit"))
+        reason = np.where(quality_reason != "", quality_reason, reason)
         valid &= reason == ""
-        rejected, counts = np.unique(reason[~valid], return_counts=True)
-        rejection_counts = {str(label): int(count) for label, count in zip(rejected, counts)}
+    rejected, counts = np.unique(reason[~valid], return_counts=True)
     roi_stats = dict(
         roi_count=int(n_rois),
         valid_roi_count=int(np.count_nonzero(valid)),
-        roi_rejection_counts=rejection_counts,
+        roi_rejection_counts={str(label): int(count) for label, count in zip(rejected, counts)},
     )
     if peak_quality is not None and roi_stats["valid_roi_count"] < peak_quality["min_valid_roi_fraction"] * n_rois:
         raise PeakQualityError(roi_stats)
@@ -419,6 +418,7 @@ def fit_zstack_gaussian(
                 baseline_intensity=float(baseline[i]),
                 gaussian_sigma_um=float(sigma_um[i]) if valid[i] else None,
                 valid=bool(valid[i]),
+                invalid_reason=str(reason[i]),
             )
         )
         if peak_quality is not None:
@@ -426,7 +426,6 @@ def fit_zstack_gaussian(
                 peak_prominence=float(prominence[i]),
                 peak_snr=float(snr[i]),
                 noise_tail_pairs=int(tail_count[i]),
-                invalid_reason=str(reason[i]),
             )
 
     valid_xyz = np.column_stack(
