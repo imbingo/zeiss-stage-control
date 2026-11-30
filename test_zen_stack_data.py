@@ -1,5 +1,7 @@
 """Actual-Z ingestion, explicit TIFF mapping and lossless algorithm handoff."""
 
+import csv
+import json
 import tempfile
 from pathlib import Path
 import unittest
@@ -307,6 +309,34 @@ class StackDataTests(unittest.TestCase):
         self.assertEqual(
             np.load(out_dir / "roi_xyz_um.npy", allow_pickle=False).shape, (4, 3)
         )
+
+    def test_offline_fit_exports_rejection_counts_and_reasons_without_peak_policy(self):
+        from zen_stack_data import fit_zstack_gaussian, save_gaussian_result
+
+        stack = np.array(
+            [[5, 100, 5], [25, 50, 5], [100, 25, 5], [25, 10, 5], [5, 5, 5]],
+            dtype=np.uint16,
+        )[:, None, :]
+        result = fit_zstack_gaussian(
+            stack, np.arange(5), scale_x_um=1, scale_y_um=1, roi_area_px=1,
+        )
+        self.assertEqual(result["roi_count"], 3)
+        self.assertEqual(result["valid_roi_count"], 1)
+        self.assertEqual(result["roi_rejection_counts"], {"invalid_fit": 2})
+
+        folder = self.root / "offline_fit"
+        save_gaussian_result(folder, result)
+        summary = json.loads((folder / "gaussian_fit.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["roi_rejection_counts"], {"invalid_fit": 2})
+        self.assertEqual(
+            sum(summary["roi_rejection_counts"].values()),
+            summary["roi_count"] - summary["valid_roi_count"],
+        )
+        with (folder / "roi_gaussian.csv").open(encoding="utf-8-sig", newline="") as stream:
+            self.assertEqual(
+                [row["invalid_reason"] for row in csv.DictReader(stream)],
+                ["", "invalid_fit", "invalid_fit"],
+            )
 
     def test_optional_registration_offsets_accept_blanks(self):
         from zen_stack_data import normalize_xy_registration

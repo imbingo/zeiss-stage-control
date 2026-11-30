@@ -22,6 +22,15 @@ MAX_BYTES = 512 * 1024 * 1024
 MAX_XML_BYTES = 16 * 1024 * 1024
 
 
+class PeakQualityError(ValueError):
+    def __init__(self, roi_stats):
+        self.roi_stats = roi_stats
+        summary = "，".join(f"{label} {count}" for label, count in roi_stats["roi_rejection_counts"].items())
+        super().__init__(
+            f"Z-stack 峰值质检失败：有效 ROI {roi_stats['valid_roi_count']}/{roi_stats['roi_count']}（{summary}）"
+        )
+
+
 def _xml(data):
     if len(data) > MAX_XML_BYTES:
         raise ValueError("XML 超过 16 MiB 上限")
@@ -356,13 +365,18 @@ def fit_zstack_gaussian(
     peak_z = np.where(in_bracket, peak_z, z1)
     sigma_um = np.where(in_bracket, np.sqrt(-0.5 / safe_a2), 0.0)
     valid = in_bracket & (peak_z >= z_min) & (peak_z <= z_max)
+    reason = np.where(valid, "", "invalid_fit")
     if peak_quality is not None:
-        reason = np.where(quality_reason != "", quality_reason, np.where(valid, "", "invalid_fit"))
+        reason = np.where(quality_reason != "", quality_reason, reason)
         valid &= reason == ""
-        if np.count_nonzero(valid) < peak_quality["min_valid_roi_fraction"] * n_rois:
-            rejected, counts = np.unique(reason[~valid], return_counts=True)
-            summary = "，".join(f"{label} {count}" for label, count in zip(rejected, counts))
-            raise ValueError(f"Z-stack 峰值质检失败：有效 ROI {np.count_nonzero(valid)}/{n_rois}（{summary}）")
+    rejected, counts = np.unique(reason[~valid], return_counts=True)
+    roi_stats = dict(
+        roi_count=int(n_rois),
+        valid_roi_count=int(np.count_nonzero(valid)),
+        roi_rejection_counts={str(label): int(count) for label, count in zip(rejected, counts)},
+    )
+    if peak_quality is not None and roi_stats["valid_roi_count"] < peak_quality["min_valid_roi_fraction"] * n_rois:
+        raise PeakQualityError(roi_stats)
 
     if not np.any(valid):
         raise ValueError("Z-stack 高斯拟合未找到有效峰值平面（信号平坦或峰值位于边界层）")
@@ -404,6 +418,7 @@ def fit_zstack_gaussian(
                 baseline_intensity=float(baseline[i]),
                 gaussian_sigma_um=float(sigma_um[i]) if valid[i] else None,
                 valid=bool(valid[i]),
+                invalid_reason=str(reason[i]),
             )
         )
         if peak_quality is not None:
@@ -411,7 +426,6 @@ def fit_zstack_gaussian(
                 peak_prominence=float(prominence[i]),
                 peak_snr=float(snr[i]),
                 noise_tail_pairs=int(tail_count[i]),
-                invalid_reason=str(reason[i]),
             )
 
     valid_xyz = np.column_stack(
@@ -441,8 +455,7 @@ def fit_zstack_gaussian(
         mean_z_um=float(np.mean(valid_z)),
         min_z_um=float(np.min(valid_z)),
         max_z_um=float(np.max(valid_z)),
-        roi_count=int(n_rois),
-        valid_roi_count=int(np.count_nonzero(valid)),
+        **roi_stats,
         peak_quality=peak_quality,
         rois=rois,
         valid_xyz_um=valid_xyz,
