@@ -593,11 +593,21 @@ class RecipesPage(RecipeTools, VersionPage):
         if self.app.action_busy():
             self.validation_hint.setText("设备任务正在执行，请等待结束或停止后测试。")
             return
-        if self._dirty and not self.save_new_version():
-            return
         node = self._find_step(self._selected_step_id)
         if not node or node["kind"] != "measure_heights":
             return
+        if self._dirty:
+            dialog = QMessageBox(
+                QMessageBox.Question, "保存配方草稿",
+                "单点试扫需要已保存的配方。是否保存当前修改并继续？",
+                QMessageBox.Save | QMessageBox.Cancel, self,
+            )
+            dialog.button(QMessageBox.Save).setText("保存并继续")
+            dialog.button(QMessageBox.Cancel).setText("取消")
+            dialog.setDefaultButton(QMessageBox.Cancel)
+            dialog.setEscapeButton(QMessageBox.Cancel)
+            if dialog.exec() != QMessageBox.Save or not self.save_new_version():
+                return
         workflow = self.app.workflow
         self.app.pages["sequence"].select_recipe(
             self.current_id, self.current_rev,

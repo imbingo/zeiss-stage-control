@@ -4,7 +4,7 @@ import tempfile, unittest, json
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
-from PySide6.QtWidgets import QComboBox, QCheckBox
+from PySide6.QtWidgets import QComboBox, QCheckBox, QMessageBox
 from test_zen_qt_smoke import _app, _wait
 from zen_qt.app import WorkbenchWindow
 from test_zen_heights import height_step
@@ -156,6 +156,51 @@ class HeightUiTests(unittest.TestCase):
             c.heights.table.item(0, fields.index("状态")).text(), "部分完成"
         )
 
+    def test_zstack_roi_validity_and_rejection_codes_in_run_and_archive(self):
+        self.n["params"].update(scan_mode="zstack", half_um=3)
+
+        def weaken_first_roi(frames):
+            weakened = []
+            for index, frame in enumerate(frames):
+                pixels = frame.array().copy()
+                pixels[:10, :10] = 1001 if index == len(frames) // 2 else 1000
+                weakened.append(replace(frame, data=pixels.tobytes()))
+            return weakened
+
+        c = self.run_current(capture_transform=weaken_first_roi)
+        report = self.w.workflow.sequence_report
+        self.assertEqual(report["state"], "complete", report.get("error"))
+        scan, = report["height_scans"].values()
+        self.assertEqual(scan["rows"][0]["faces"][0]["roi_rejection_counts"], {"low_prominence": 1})
+        self.w.navigate("records")
+        records = self.w.pages["records"]
+        records.table.selectRow(0)
+        _app().processEvents()
+        for table in (c.heights.table, records.height_view.table):
+            fields = [table.horizontalHeaderItem(i).text() for i in range(table.columnCount())]
+            for face in scan["rows"][0]["faces"]:
+                column = fields.index(f"Z{face['surface']} · 有效 ROI")
+                self.assertEqual(table.item(0, column).text(), "107/108（low_prominence 1）")
+
+    def test_cancel_dirty_single_point_preview_leaves_recipe_unchanged(self):
+        self.assertTrue(self.p.save_new_version())
+        identity = (self.p.current_id, self.p.current_rev)
+        saved_hash = self.p.library.get(*identity)["content_sha256"]
+        self.w.navigate("recipes")
+        self.p.height_z_edits[0].setText("101")
+        self.assertTrue(self.p._dirty)
+        with (
+            patch.object(QMessageBox, "exec", return_value=QMessageBox.Cancel) as prompt,
+            patch.object(self.p, "save_new_version", wraps=self.p.save_new_version) as save,
+        ):
+            self.p.prepare_height_preview()
+            prompt.assert_called_once()
+            save.assert_not_called()
+        self.assertEqual(self.p.library.get(*identity)["content_sha256"], saved_hash)
+        self.assertTrue(self.p._dirty)
+        self.assertEqual(self.p.height_z_edits[0].text(), "101")
+        self.assertIs(self.w.stack.currentWidget(), self.w.page_containers["recipes"])
+
     def test_single_point_preview_presents_live_windows_and_requires_confirmations(self):
         self.w.connect_demo("sequence")
         self.assertTrue(_wait(lambda: not self.w.workflow.busy))
@@ -172,7 +217,9 @@ class HeightUiTests(unittest.TestCase):
         self.p.param_edits["interval_um"].setText("2")
         self.assertIn("单点试扫 98 至 104 µm · 4 层", self.p.height_windows.text())
         self.p.param_edits["interval_um"].setText("1")
-        self.p.prepare_height_preview()
+        with patch.object(QMessageBox, "exec", return_value=QMessageBox.Save) as prompt:
+            self.p.prepare_height_preview()
+            prompt.assert_called_once()
         c = self.w.pages["sequence"]
         plan = c.build_plan()
         self.assertEqual(len(plan.steps), 1)
@@ -181,6 +228,7 @@ class HeightUiTests(unittest.TestCase):
         self.assertEqual(plan.recipe_identity["execution_scope"], self.n["step_id"])
         saved = self.p.library.get(self.p.current_id, self.p.current_rev)
         self.assertEqual(saved["body"]["program_steps"][0]["params"]["xy_mode"], "motorized")
+        self.assertEqual(saved["body"]["program_steps"][0]["params"]["surfaces"][0]["z_um"], 101)
         self.assertIn("当前位置单点试扫", c.summary.text())
         self.w.sample_edit.setText("TRIAL")
         self.w.operator_edit.setText("E1")
@@ -288,6 +336,10 @@ class HeightUiTests(unittest.TestCase):
         self.assertRegex(failure["error"], r"Z-stack 峰值质检失败：有效 ROI 1/\d+（low_prominence \d+）")
         self.assertIsNone(failure["stack_validation_error"])
         self.assertFalse(c.failed_stack.isHidden())
+        table = c.heights.table
+        fields = [table.horizontalHeaderItem(i).text() for i in range(table.columnCount())]
+        self.assertEqual(table.item(0, fields.index("Z1 · 有效 ROI")).text(), "1/108（low_prominence 107）")
+        self.assertEqual(table.item(0, fields.index("Z2 · 有效 ROI")).text(), "")
         for directory in failure["directories"]:
             folder = Path(directory)
             metadata = json.loads((folder / "stack.json").read_text(encoding="utf-8"))

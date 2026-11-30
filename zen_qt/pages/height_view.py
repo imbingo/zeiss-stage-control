@@ -98,6 +98,13 @@ class HeightView(QWidget):
             "status": "状态",
             "spec_verdict": "高差判定",
         }
+        roi_fields = {}
+        if scan.get("scan_mode") == "zstack":
+            for surface in range(1, scan["surface_count"] + 1):
+                key = f"Z{surface}_roi"
+                roi_fields[key] = surface
+                fields.append(key)
+                labels[key] = f"Z{surface} · 有效 ROI"
         names = {
             "running": "采集中",
             "partial": "部分完成",
@@ -118,6 +125,7 @@ class HeightView(QWidget):
         )
         self.table.setRowCount(len(rows))
         for i, row in enumerate(rows):
+            faces = {face["surface"]: face for face in row.get("faces", [])}
             for j, key in enumerate(fields):
                 value = row.get(key)
                 text = (
@@ -131,6 +139,14 @@ class HeightView(QWidget):
                         else f"{value:.3f}" if key != "point_no" else str(value)
                     )
                 )
+                if key in roi_fields:
+                    face = faces.get(roi_fields[key], {})
+                    valid, total = face.get("valid_roi_count"), face.get("roi_count")
+                    if valid is not None and total is not None:
+                        text = f"{valid}/{total}"
+                        reasons = face.get("roi_rejection_counts", {})
+                        if reasons:
+                            text += "（" + "，".join(f"{code} {reasons[code]}" for code in sorted(reasons)) + "）"
                 cell = QTableWidgetItem(str(text))
                 cell.setToolTip(
                     f"执行序号 {row['execution_index']} · 阶段 {row['phase']}"

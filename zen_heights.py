@@ -302,28 +302,35 @@ def execute_heights(
                 fit_res = None
                 try:
                     if scan_mode == "zstack":
+                        from zen_stack_data import PeakQualityError
+
                         interval_um = float(af["interval_um"])
                         roi_area_px = int(round(float(af["roi_area_px"])))
                         sub = f"point_{index+1:04d}_Z{face_index+1}"
                         rec_stack_dir = Path(scan["record_directory"]) / "stacks" / sub
                         out_stack_dir = Path(scan["output_directory"]) / "stacks" / sub
-                        fit_res, _ = device.zstack_gaussian(
-                            face["experiment"],
-                            z,
-                            half,
-                            interval_um,
-                            roi_area_px,
-                            timeout,
-                            f"height_{run_id}_{key[:8]}_p{index+1:04d}_Z{face_index+1}",
-                            (rec_stack_dir, out_stack_dir),
-                            peak_quality=quality,
-                        )
+                        try:
+                            fit_res, _ = device.zstack_gaussian(
+                                face["experiment"],
+                                z,
+                                half,
+                                interval_um,
+                                roi_area_px,
+                                timeout,
+                                f"height_{run_id}_{key[:8]}_p{index+1:04d}_Z{face_index+1}",
+                                (rec_stack_dir, out_stack_dir),
+                                peak_quality=quality,
+                            )
+                        except PeakQualityError as error:
+                            sample.update(error.roi_stats)
+                            raise
                         sample.update(
                             stack_directory=str(out_stack_dir),
                             record_stack_directory=str(rec_stack_dir),
                             roi_side_px=fit_res["roi_side_px"],
                             roi_count=fit_res["roi_count"],
                             valid_roi_count=fit_res["valid_roi_count"],
+                            roi_rejection_counts=fit_res["roi_rejection_counts"],
                             peak_quality=fit_res["peak_quality"],
                             median_z_um=fit_res["median_z_um"],
                         )
