@@ -90,6 +90,10 @@ class StackData:
         """The existing reconstruction algorithm can consume these exact two arrays."""
         return self.pixels, self.z_um.copy()
 
+    def mip(self):
+        """Compute maximum intensity projection (YX) preserving original pixel dtype."""
+        return compute_mip(self.pixels)
+
     def fit_gaussian(self, roi_area_px=100, *, stage_xy_um=(None, None)):
         """Fit per-ROI Gaussian peak Z and map ROI centers relative to image center."""
         return fit_zstack_gaussian(
@@ -463,14 +467,69 @@ def fit_zstack_gaussian(
     )
 
 
-def save_gaussian_result(folder, fit_result, *, pixels=None, z_um=None):
-    """Persist ROI CSV, JSON summary and numpy arrays into `folder` atomically."""
+def compute_mip(pixels):
+    """Compute maximum intensity projection (YX) from a 3D ZYX stack without changing dtype."""
+    arr = np.asarray(pixels)
+    if arr.ndim != 3 or min(arr.shape) < 1:
+        raise ValueError("MIP 最大光强投影要求非空三维 (Z, Y, X) 单通道堆栈")
+    return np.max(arr, axis=0)
+
+
+def save_mip_tiff(path, mip, *, scale_x_um=None, scale_y_um=None):
+    """Atomically write a lossless 2D MIP TIFF and return basic intensity metadata."""
+    arr = np.asarray(mip)
+    if arr.ndim != 2 or min(arr.shape) < 1:
+        raise ValueError("MIP 图像必须为非空二维数组")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tif.tmp")
+    kwargs = {"photometric": "minisblack", "metadata": None}
+    if (
+        scale_x_um is not None
+        and scale_y_um is not None
+        and isfinite(float(scale_x_um))
+        and isfinite(float(scale_y_um))
+        and float(scale_x_um) > 0
+        and float(scale_y_um) > 0
+    ):
+        # TIFF resolution in pixels per centimeter (1 cm = 1e4 um).
+        kwargs["resolution"] = (1e4 / float(scale_x_um), 1e4 / float(scale_y_um))
+        kwargs["resolutionunit"] = "CENTIMETER"
+    try:
+        tifffile.imwrite(tmp, arr, **kwargs)
+        with tmp.open("rb") as handle:
+            os.fsync(handle.fileno())
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {
+        "file": path.name,
+        "width": int(arr.shape[1]),
+        "height": int(arr.shape[0]),
+        "dtype": str(arr.dtype),
+        "min": float(np.min(arr)),
+        "max": float(np.max(arr)),
+    }
+
+
+def save_gaussian_result(folder, fit_result, *, pixels=None, z_um=None, mip=None):
+    """Persist ROI CSV, JSON summary, MIP fusion TIFF and numpy arrays into `folder` atomically."""
     import csv
 
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
+    mip_info = None
     if pixels is not None:
         np.save(folder / "images_zyx.npy", np.asarray(pixels), allow_pickle=False)
+        if mip is None:
+            mip = compute_mip(pixels)
+    if mip is not None:
+        mip_info = save_mip_tiff(
+            folder / "mip.tif",
+            mip,
+            scale_x_um=fit_result.get("scale_x_um"),
+            scale_y_um=fit_result.get("scale_y_um"),
+        )
     if z_um is not None:
         np.save(
             folder / "z_um.npy",
@@ -533,6 +592,9 @@ def save_gaussian_result(folder, fit_result, *, pixels=None, z_um=None):
     summary["roi_csv"] = "roi_gaussian.csv"
     summary["roi_xyz_npy"] = "roi_xyz_um.npy"
     summary["roi_height_map_npy"] = "roi_height_map_um.npy"
+    if mip_info is not None:
+        summary["mip_file"] = mip_info["file"]
+        summary["mip_stats"] = mip_info
     if len(fit_result["rois"]) <= 4096:
         summary["rois"] = fit_result["rois"]
     from zen_records import write_json
@@ -821,6 +883,12 @@ def export_stack(stack, destination, *, roi_area_px=None, stage_xy_um=(None, Non
         )
         np.save(temporary / "images_zyx.npy", stack.pixels, allow_pickle=False)
         np.save(temporary / "z_um.npy", stack.z_um, allow_pickle=False)
+        mip_info = save_mip_tiff(
+            temporary / "mip.tif",
+            stack.mip(),
+            scale_x_um=stack.scale_x_um,
+            scale_y_um=stack.scale_y_um,
+        )
         fit_summary = None
         if roi_area_px is not None:
             fit_result = stack.fit_gaussian(roi_area_px, stage_xy_um=stage_xy_um)
@@ -833,6 +901,8 @@ def export_stack(stack, destination, *, roi_area_px=None, stage_xy_um=(None, Non
             planes=stack.planes,
             axes="ZYX",
             z_unit="µm",
+            mip_file=mip_info["file"],
+            mip_stats=mip_info,
             height_map_computed=fit_summary is not None,
         )
         if fit_summary is not None:

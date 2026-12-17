@@ -226,8 +226,10 @@ class ProgramDevice:
     ):
         import numpy as np
         from zen_stack_data import (
+            compute_mip,
             fit_zstack_gaussian,
             save_gaussian_result,
+            save_mip_tiff,
             validate_stack_import_metadata,
             write_stack_xml,
         )
@@ -294,6 +296,7 @@ class ProgramDevice:
                 {"index": idx, "z_m": frame.xyz_m[2], "path": f"z_{idx:04d}.tif"}
             )
         pixels_zyx = np.stack(arrays)
+        mip = compute_mip(pixels_zyx)
         z_um_arr = np.asarray(z_list, dtype=np.float64)
         scale_um = (geometry.scale_x_m * 1e6, geometry.scale_y_m * 1e6)
         stack_validation_error = None
@@ -301,7 +304,12 @@ class ProgramDevice:
             validate_stack_import_metadata(z_um_arr, scale_um, pixels_zyx.nbytes)
         except ValueError as error:
             stack_validation_error = str(error)
-        stack_meta = {"axes": "ZYX", "planes": planes_meta, "complete": stack_validation_error is None}
+        stack_meta = {
+            "axes": "ZYX",
+            "planes": planes_meta,
+            "complete": stack_validation_error is None,
+            "mip_file": "mip.tif",
+        }
         if stack_validation_error is not None:
             stack_meta["stack_validation_error"] = stack_validation_error
         stage_xy_um = (xy[0] * 1e6, xy[1] * 1e6) if use_stage_xy and xy is not None else (None, None)
@@ -328,6 +336,7 @@ class ProgramDevice:
         )
         run_id = self.w.sequence_run_path.name if self.w.sequence_run_path else ""
         summary = None
+        mip_info = None
         folders = tuple(map(Path, folders))
         for folder in folders:
             folder.mkdir(parents=True, exist_ok=True)
@@ -350,19 +359,27 @@ class ProgramDevice:
                     z_source=z_source,
                     complete=stack_meta["complete"],
                 )
+            mip_info = save_mip_tiff(
+                folder / "mip.tif",
+                mip,
+                scale_x_um=scale_um[0],
+                scale_y_um=scale_um[1],
+            )
             if fit_error is not None:
                 write_json(folder / "stack.json", {
                     **stack_meta,
+                    "mip_stats": mip_info,
                     "gaussian_fit": None, "fit_error": str(fit_error),
                 })
                 continue
             summary = save_gaussian_result(
-                folder, fit_result, pixels=pixels_zyx, z_um=z_um_arr
+                folder, fit_result, pixels=pixels_zyx, z_um=z_um_arr, mip=mip
             )
             write_json(
                 folder / "stack.json",
                 {
                     **stack_meta,
+                    "mip_stats": mip_info,
                     "gaussian_fit": {
                         "z_um": peak_z_um,
                         "center_z_method": fit_result["center_z_method"],
@@ -376,6 +393,20 @@ class ProgramDevice:
                         "roi_csv": "roi_gaussian.csv",
                     },
                 },
+            )
+        if folders and mip_info is not None:
+            self.w.events.put(
+                (
+                    "zstack_mip",
+                    {
+                        "experiment": name,
+                        "output_name": output_name,
+                        "mip_path": str(folders[0] / "mip.tif"),
+                        "planes": int(pixels_zyx.shape[0]),
+                        "z_um": None if fit_error is not None else peak_z_um,
+                        "mip_stats": mip_info,
+                    },
+                )
             )
         if fit_error is not None:
             self.on_stack_fit_failure({
@@ -639,6 +670,7 @@ def execute_program(w, plan, output, session, preflight):
                         stack_info = {
                             "stack_directory": str(out_folder),
                             "record_stack_directory": str(rec_folder),
+                            "mip_path": str(out_folder / "mip.tif"),
                             "interval_um": interval_um,
                             "roi_area_px": fit_res["roi_area_px"],
                             "roi_side_px": fit_res["roi_side_px"],
@@ -653,6 +685,7 @@ def execute_program(w, plan, output, session, preflight):
                                 "step_id": sid,
                                 "point_index": index,
                                 "path": str(out_folder),
+                                "mip_path": str(out_folder / "mip.tif"),
                                 "planes": fit_res["image_shape"][0],
                                 "roi_area_px": fit_res["roi_area_px"],
                                 "valid_roi_count": fit_res["valid_roi_count"],
@@ -835,8 +868,9 @@ def execute_program(w, plan, output, session, preflight):
                 folder.mkdir()
                 geometry = None
                 metadata = []
+                arrays = []
                 for index, frame in enumerate(frames):
-                    frame.array()
+                    arr = frame.array()
                     target = (
                         first + (1 if last > first else -1) * interval * index
                     ) * 1e-6
@@ -856,6 +890,8 @@ def execute_program(w, plan, output, session, preflight):
                     ):
                         raise ValueError("Z-stack 图像 XY 不一致")
                     geometry = frame
+                    if arr.ndim == 2:
+                        arrays.append(arr)
                     file = folder / f"z_{index:04d}.tif"
                     write_tiff(
                         file, frame, {"run_id": parent.path.name, "z_index": index}
@@ -863,23 +899,51 @@ def execute_program(w, plan, output, session, preflight):
                     metadata.append(
                         {"index": index, "z_m": frame.xyz_m[2], "path": file.name}
                     )
-                from zen_stack_data import write_stack_xml
+                import numpy as np
+                from zen_stack_data import compute_mip, save_mip_tiff, write_stack_xml
+                scale_x_um = geometry.scale_x_m * 1e6
+                scale_y_um = geometry.scale_y_m * 1e6
                 write_stack_xml(
                     folder / "stack.xml",
                     [{"file": item["path"], "z_um": item["z_m"] * 1e6} for item in metadata],
                     width=geometry.width, height=geometry.height,
-                    scale_x_um=geometry.scale_x_m * 1e6,
-                    scale_y_um=geometry.scale_y_m * 1e6,
+                    scale_x_um=scale_x_um,
+                    scale_y_um=scale_y_um,
                     z_source="simulation" if w.simulated else "api_frame_stage_position_z",
                 )
-                write_json(
-                    folder / "stack.json",
-                    {"axes": "ZYX", "planes": metadata, "complete": True},
-                )
+                stack_json = {"axes": "ZYX", "planes": metadata, "complete": True}
+                mip_path = None
+                if len(arrays) == len(frames):
+                    mip_info = save_mip_tiff(
+                        folder / "mip.tif",
+                        compute_mip(np.stack(arrays)),
+                        scale_x_um=scale_x_um,
+                        scale_y_um=scale_y_um,
+                    )
+                    stack_json["mip_file"] = mip_info["file"]
+                    stack_json["mip_stats"] = mip_info
+                    mip_path = str(folder / "mip.tif")
+                    w.events.put(
+                        (
+                            "zstack_mip",
+                            {
+                                "experiment": experiment,
+                                "output_name": str(p["output_name"]),
+                                "mip_path": mip_path,
+                                "planes": len(frames),
+                                "z_um": None,
+                                "mip_stats": mip_info,
+                            },
+                        )
+                    )
+                write_json(folder / "stack.json", stack_json)
                 out = {"planes": len(frames), "path": str(folder)}
-                report.setdefault("stacks", []).append(
-                    {"step_id": sid, "path": str(folder), "planes": len(frames)}
-                )
+                if mip_path:
+                    out["mip_path"] = mip_path
+                stack_entry = {"step_id": sid, "path": str(folder), "planes": len(frames)}
+                if mip_path:
+                    stack_entry["mip_path"] = mip_path
+                report.setdefault("stacks", []).append(stack_entry)
             elif kind == "point_loop":
                 for index, row in enumerate(p["points_um"], 1):
                     checkpoint()

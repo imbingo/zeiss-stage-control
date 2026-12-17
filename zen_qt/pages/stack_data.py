@@ -5,6 +5,7 @@ from uuid import uuid4
 from threading import Thread
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QVBoxLayout,
@@ -22,15 +23,50 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from .. import worker
-from zen_stack_data import load_stack, export_stack
+from zen_stack_data import load_stack, export_stack, save_mip_tiff
+
+
+def grayscale_pixmap(array, max_w=640, max_h=400):
+    """Stretch a 2D grayscale array (1%–99.5% percentiles) to a scaled QPixmap."""
+    import numpy as np
+
+    data = np.asarray(array)
+    if data.ndim != 2 or min(data.shape) < 1:
+        raise ValueError("预览仅支持非空二维灰度图像")
+    low, high = np.percentile(data, [1, 99.5])
+    span = float(high - low)
+    if span <= 0:
+        span = float(np.max(data) - np.min(data))
+        low = float(np.min(data))
+    if span <= 0:
+        scaled = np.zeros(data.shape, dtype=np.uint8)
+    else:
+        scaled = np.clip((data.astype(np.float64) - low) / span * 255.0, 0, 255).astype(
+            np.uint8
+        )
+    buf = np.ascontiguousarray(scaled)
+    image = QImage(
+        buf.data,
+        buf.shape[1],
+        buf.shape[0],
+        buf.strides[0],
+        QImage.Format_Grayscale8,
+    ).copy()
+    return QPixmap.fromImage(image).scaled(
+        max(64, int(max_w)),
+        max(64, int(max_h)),
+        Qt.KeepAspectRatio,
+        Qt.SmoothTransformation,
+    )
 
 
 class StackDataDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Z-stack 数据 · 图像、逐层 Z 与高斯峰值定高")
+        self.setWindowTitle("Z-stack 数据 · 图像、MIP 融合图与逐层 Z")
         self.resize(960, 680)
         self.stack = None
+        self.mip_array = None
         self.fit_result = None
         self.source_path = None
         self.busy = False
@@ -119,9 +155,24 @@ class StackDataDialog(QDialog):
         )
         self.roi_table.horizontalHeader().setStretchLastSection(True)
         self.tabs.addTab(self.roi_table, "ROI 高斯峰值拟合 (X, Y, Z)")
+        mip_tab = QWidget()
+        mip_lay = QVBoxLayout(mip_tab)
+        mip_head = QHBoxLayout()
+        self.mip_info = QLabel("读取 Z-stack 后自动生成最大光强投影融合图（MIP）。")
+        self.mip_info.setWordWrap(True)
+        self.save_mip_button = QPushButton("另存 MIP 融合图…", clicked=self.choose_save_mip)
+        self.save_mip_button.setEnabled(False)
+        mip_head.addWidget(self.mip_info, 1)
+        mip_head.addWidget(self.save_mip_button)
+        mip_lay.addLayout(mip_head)
+        self.mip_image = QLabel("尚未加载 Z-stack 图像")
+        self.mip_image.setAlignment(Qt.AlignCenter)
+        self.mip_image.setMinimumHeight(260)
+        mip_lay.addWidget(self.mip_image, 1)
+        self.tabs.addTab(mip_tab, "MIP 最大光强投影融合图")
         layout.addWidget(self.tabs, 1)
         foot = QLabel(
-            "导出保留原始 uint8/uint16 图像，生成图像数组 ZYX、逐层 Z 数组（µm）、TIFF+XML、ROI 高斯峰值 CSV/NPY 和来源指纹。"
+            "导出保留原始 uint8/uint16 图像，生成 MIP 融合图（mip.tif）、图像数组 ZYX、逐层 Z 数组（µm）、TIFF+XML、ROI 高斯峰值 CSV/NPY 和来源指纹。"
         )
         foot.setWordWrap(True)
         layout.addWidget(foot)
@@ -151,9 +202,14 @@ class StackDataDialog(QDialog):
 
     def invalidate(self, *_):
         self.stack = None
+        self.mip_array = None
         self.fit_result = None
         self.table.setRowCount(0)
         self.roi_table.setRowCount(0)
+        self.mip_image.clear()
+        self.mip_image.setText("尚未加载 Z-stack 图像")
+        self.mip_info.setText("读取 Z-stack 后自动生成最大光强投影融合图（MIP）。")
+        self.save_mip_button.setEnabled(False)
         self.fit_button.setEnabled(False)
         self.export_button.setEnabled(False)
         self.status.setText("选择已改变，请重新选择源文件并读取。")
@@ -163,6 +219,7 @@ class StackDataDialog(QDialog):
         self.open_button.setEnabled(not busy)
         self.fit_button.setEnabled(not busy and self.stack is not None)
         self.export_button.setEnabled(not busy and self.stack is not None)
+        self.save_mip_button.setEnabled(not busy and self.mip_array is not None)
         self.close_button.setEnabled(not busy)
         self.roi_area_spin.setEnabled(not busy)
         self.stage_x_edit.setEnabled(not busy)
@@ -252,6 +309,47 @@ class StackDataDialog(QDialog):
             ),
         )
 
+    def choose_save_mip(self):
+        if self.busy or self.mip_array is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "另存 MIP 最大光强投影融合图", "mip.tif", "TIFF (*.tif *.tiff)"
+        )
+        if path:
+            self.save_mip_to(path)
+
+    def save_mip_to(self, path):
+        if self.busy or self.mip_array is None or self.stack is None:
+            return
+        mip = self.mip_array
+        sx, sy = self.stack.scale_x_um, self.stack.scale_y_um
+        self.set_busy(True)
+        self.status.setText("正在保存原始位深 MIP 融合图…")
+        self.launch(
+            self.tag + ":mip",
+            lambda: (
+                str(path),
+                save_mip_tiff(path, mip, scale_x_um=sx, scale_y_um=sy),
+            ),
+        )
+
+    def _render_mip(self, stack):
+        import numpy as np
+
+        mip = stack.mip()
+        self.mip_array = mip
+        pix = grayscale_pixmap(
+            mip,
+            max(480, self.mip_image.width()),
+            max(300, self.mip_image.height()),
+        )
+        self.mip_image.setPixmap(pix)
+        self.mip_info.setText(
+            f"MIP 最大光强投影融合图 · {mip.shape[1]} × {mip.shape[0]} px · "
+            f"{mip.dtype} · 灰度范围 {float(np.min(mip)):.0f}–{float(np.max(mip)):.0f} · "
+            f"像素尺寸 {stack.scale_x_um:.4g} × {stack.scale_y_um:.4g} µm/px"
+        )
+
     def done_result(self, tag, value):
         if not tag.startswith(self.tag + ":"):
             return
@@ -267,10 +365,11 @@ class StackDataDialog(QDialog):
                     item = QTableWidgetItem(str(text))
                     item.setToolTip(str(p["file"]))
                     self.table.setItem(row, col, item)
+            self._render_mip(value)
             self.status.setText(
                 f"数据校验通过 · {value.pixels.shape[0]} 层 · "
                 f"{value.pixels.shape[2]} × {value.pixels.shape[1]} · {value.pixels.dtype}\n"
-                f"Z 来源：{value.z_source}；本轮未计算高度图。"
+                f"Z 来源：{value.z_source}；已生成 MIP 最大光强投影融合图，本轮未计算高度图。"
             )
         elif tag.endswith(":fit"):
             self.fit_result = value
@@ -295,8 +394,11 @@ class StackDataDialog(QDialog):
                 f"（有效 ROI {value['valid_roi_count']}/{value['roi_count']}）· "
                 f"中心代表 Z = {value['z_um']:.4f} µm（中位 Z = {value['median_z_um']:.4f} µm）"
             )
+        elif tag.endswith(":mip"):
+            saved_path, _ = value
+            self.status.setText(f"MIP 最大光强投影融合图已保存：{saved_path}")
         else:
-            self.status.setText(f"算法输入已保存：{value}\n" + ("包含高斯峰值拟合结果。" if self.fit_result is not None else "未执行高度图计算。"))
+            self.status.setText(f"算法输入已保存：{value}\n" + ("包含 MIP 融合图与高斯峰值拟合结果。" if self.fit_result is not None else "包含 MIP 融合图；未执行高度图计算。"))
         self.set_busy(False)
 
     def failed(self, tag, error):

@@ -170,3 +170,30 @@ class ProgramUiTests(unittest.TestCase):
             "offset_x_um": 3.0, "offset_y_um": 0.0,
         })
 
+    def test_zstack_mip_preview_updates_and_clears_on_reset(self):
+        import numpy as np, tifffile
+
+        mip_path = Path(self.tmp.name) / "mip.tif"
+        arr = np.arange(120, dtype=np.uint16).reshape(10, 12) * 100
+        tifffile.imwrite(mip_path, arr)
+        self.assertFalse(self.c.mip_preview.isVisible())
+        self.c.on_workflow_event(
+            "zstack_mip",
+            [
+                {
+                    "mip_path": str(mip_path),
+                    "planes": 7,
+                    "z_um": 102.345,
+                    "mip_stats": {"width": 12, "height": 10},
+                }
+            ],
+            None,
+        )
+        self.assertEqual(self.c.mip_preview.mip_path, str(mip_path))
+        self.assertFalse(self.c.mip_preview.thumb.pixmap().isNull())
+        self.assertIn("102.345", self.c.mip_preview.info.text())
+        self.c.reset_result()
+        self.assertIsNone(self.c.mip_preview.mip_path)
+        self.assertFalse(self.c.mip_preview.isVisible())
+
+

@@ -104,11 +104,21 @@ class StackDialogTests(unittest.TestCase):
         )
         self.d.export_to(self.root / "g_out")
         self.assertTrue(_wait(lambda: not self.d.busy))
+        self.assertTrue((self.root / "g_out" / "mip.tif").is_file())
         self.assertTrue((self.root / "g_out" / "roi_gaussian.csv").is_file())
         self.assertTrue((self.root / "g_out" / "gaussian_fit.json").is_file())
         self.assertTrue((self.root / "g_out" / "roi_xyz_um.npy").is_file())
+        self.assertIsNotNone(self.d.mip_array)
+        self.assertTrue(self.d.save_mip_button.isEnabled())
+        self.assertFalse(self.d.mip_image.pixmap().isNull())
+        mip_file = self.root / "saved_mip.tif"
+        self.d.save_mip_to(mip_file)
+        self.assertTrue(_wait(lambda: not self.d.busy))
+        self.assertTrue(mip_file.is_file())
+        np.testing.assert_array_equal(tifffile.imread(mip_file), self.d.mip_array)
 
 
 if __name__ == "__main__":
     unittest.main()
+
 

@@ -327,6 +327,7 @@ def execute_heights(
                         sample.update(
                             stack_directory=str(out_stack_dir),
                             record_stack_directory=str(rec_stack_dir),
+                            mip_path=str(out_stack_dir / "mip.tif"),
                             roi_side_px=fit_res["roi_side_px"],
                             roi_count=fit_res["roi_count"],
                             valid_roi_count=fit_res["valid_roi_count"],
@@ -340,6 +341,7 @@ def execute_heights(
                                 "point_index": index + 1,
                                 "surface": face_index + 1,
                                 "path": str(out_stack_dir),
+                                "mip_path": str(out_stack_dir / "mip.tif"),
                                 "planes": fit_res["image_shape"][0],
                                 "roi_area_px": fit_res["roi_area_px"],
                                 "valid_roi_count": fit_res["valid_roi_count"],

@@ -283,6 +283,84 @@ class MarkView(QWidget):
                 self.labels[layer].setText(str(e))
 
 
+class MipPreviewStrip(QWidget):
+    """Compact live MIP fusion preview strip shown during/after Z-stack scans."""
+
+    def __init__(self):
+        super().__init__()
+        lay = hbox(self, margins=0)
+        self.thumb = QLabel()
+        self.thumb.setFixedSize(96, 64)
+        self.thumb.setAlignment(Qt.AlignCenter)
+        self.info = label("", wrap=True)
+        self.view_button = QPushButton("查看 MIP 大图", clicked=self.open_dialog)
+        lay.addWidget(self.thumb)
+        lay.addWidget(self.info, 1)
+        lay.addWidget(self.view_button)
+        self.mip_path = None
+        self._last_title = ""
+        self.clear()
+
+    def clear(self):
+        self.mip_path = None
+        self._last_title = ""
+        self.thumb.clear()
+        self.info.setText("")
+        self.setVisible(False)
+
+    def update_mip(self, data):
+        path = data.get("mip_path")
+        if not path or not Path(path).is_file():
+            return
+        try:
+            import tifffile
+            from .stack_data import grayscale_pixmap
+
+            arr = tifffile.imread(path)
+            self.thumb.setPixmap(grayscale_pixmap(arr, 96, 64))
+            stats = data.get("mip_stats") or {}
+            w = stats.get("width", arr.shape[1])
+            h = stats.get("height", arr.shape[0])
+            planes = data.get("planes")
+            z_um = data.get("z_um")
+            parts = [f"最新 MIP 融合图 · {w}×{h} px"]
+            if planes:
+                parts.append(f"{planes} 层")
+            if z_um is not None:
+                parts.append(f"Z = {float(z_um):.3f} µm")
+            summary = " · ".join(parts)
+            self.mip_path = str(path)
+            self._last_title = summary
+            self.info.setText(summary)
+            self.thumb.setToolTip(self.mip_path)
+            self.info.setToolTip(self.mip_path)
+            self.setVisible(True)
+        except Exception:
+            pass
+
+    def open_dialog(self):
+        if not self.mip_path or not Path(self.mip_path).is_file():
+            return
+        try:
+            import tifffile
+            from PySide6.QtWidgets import QDialog
+            from .stack_data import grayscale_pixmap
+
+            arr = tifffile.imread(self.mip_path)
+            dlg = QDialog(self)
+            dlg.setWindowTitle(self._last_title or "MIP 最大光强投影融合图")
+            dlg.resize(720, 560)
+            lay = vbox(dlg)
+            lay.addWidget(label(f"{self._last_title}\n文件：{self.mip_path}", wrap=True))
+            pic = QLabel()
+            pic.setAlignment(Qt.AlignCenter)
+            pic.setPixmap(grayscale_pixmap(arr, 680, 460))
+            lay.addWidget(pic, 1)
+            dlg.exec()
+        except Exception:
+            pass
+
+
 class RunCenter(QWidget):
     def __init__(self, app):
         super().__init__()
@@ -393,6 +471,8 @@ class RunCenter(QWidget):
         from .height_view import FailedStackButton, HeightView
         self.failed_stack = FailedStackButton()
         center.add(self.failed_stack)
+        self.mip_preview = MipPreviewStrip()
+        center.add(self.mip_preview)
         self.heights = HeightView()
         self.tabs.addTab(self.heights, "多面高度 · 数据")
         center.add(self.tabs)
@@ -489,6 +569,7 @@ class RunCenter(QWidget):
     def reset_result(self, note=""):
         """Forget the previous run on screen; archived records are untouched."""
         self.failed_stack.update_report({})
+        self.mip_preview.clear()
         self.result_label.setText(self.IDLE_RESULT)
         self.current_action.setText("当前动作：等待开始")
         self.current_action.setToolTip("")
@@ -1059,6 +1140,8 @@ class RunCenter(QWidget):
         elif kind == "mark_image":
             self.marks.accept(data[0])
             self.tabs.setCurrentIndex(1)
+        elif kind == "zstack_mip":
+            self.mip_preview.update_mip(data[0])
         elif kind == "state" and data[0] == "自动任务":
             self.current_action.setText("当前动作：" + data[2])
         elif kind == "program_progress":

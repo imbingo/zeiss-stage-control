@@ -380,6 +380,52 @@ class StackDataTests(unittest.TestCase):
         )
         self.assertEqual(result["z_um"], result["median_z_um"])
 
+    def test_mip_projection_preserves_dtype_and_exports_lossless_tiff(self):
+        from zen_stack_data import compute_mip, save_mip_tiff, export_stack, load_stack, write_stack_xml
+
+        planes = np.array(
+            [
+                [[10, 500, 30], [20, 40, 60]],
+                [[800, 100, 200], [50, 900, 10]],
+                [[50, 60, 700], [300, 20, 400]],
+            ],
+            dtype=np.uint16,
+        )
+        mip = compute_mip(planes)
+        self.assertEqual(mip.dtype, np.uint16)
+        np.testing.assert_array_equal(
+            mip, np.array([[800, 500, 700], [300, 900, 400]], dtype=np.uint16)
+        )
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            for i in range(3):
+                tifffile.imwrite(root / f"z_{i:04d}.tif", planes[i])
+            xml = root / "stack.xml"
+            write_stack_xml(
+                xml,
+                [dict(file=f"z_{i:04d}.tif", z_um=100.0 + i) for i in range(3)],
+                width=3,
+                height=2,
+                scale_x_um=0.25,
+                scale_y_um=0.25,
+                z_source="metadata",
+            )
+            stack = load_stack(xml)
+            np.testing.assert_array_equal(stack.mip(), mip)
+            standalone = root / "alone_mip.tif"
+            info = save_mip_tiff(standalone, mip, scale_x_um=0.25, scale_y_um=0.25)
+            self.assertEqual(info["min"], 300.0)
+            self.assertEqual(info["max"], 900.0)
+            np.testing.assert_array_equal(tifffile.imread(standalone), mip)
+            exported = export_stack(stack, root / "out")
+            self.assertTrue((exported / "mip.tif").is_file())
+            np.testing.assert_array_equal(tifffile.imread(exported / "mip.tif"), mip)
+            provenance = json.loads((exported / "source.json").read_text(encoding="utf-8"))
+            self.assertEqual(provenance["mip_file"], "mip.tif")
+            self.assertEqual(provenance["mip_stats"]["max"], 900.0)
+
 
 if __name__ == "__main__":
     unittest.main()
+

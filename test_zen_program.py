@@ -141,9 +141,13 @@ class ProgramTests(unittest.TestCase):
         folder = Path(r["steps"][-1]["output"]["path"])
         meta = json.loads((folder / "stack.json").read_text(encoding="utf-8"))
         self.assertEqual(meta["axes"], "ZYX")
-        self.assertEqual(len(list(folder.glob("*.tif"))), 3)
+        self.assertEqual(meta["mip_file"], "mip.tif")
+        self.assertEqual(len(list(folder.glob("z_*.tif"))), 3)
+        self.assertTrue((folder / "mip.tif").is_file())
         from zen_stack_data import load_stack
+        import numpy as np, tifffile
         stack = load_stack(folder / "stack.xml")
+        np.testing.assert_array_equal(tifffile.imread(folder / "mip.tif"), stack.mip())
         self.assertEqual(list(stack.z_um.round()), [100, 101, 102])
         self.assertEqual(stack.z_source, "simulation")
         self.assertEqual(stack.pixels.shape[0], 3)
