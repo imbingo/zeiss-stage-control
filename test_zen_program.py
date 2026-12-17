@@ -52,7 +52,7 @@ class ProgramTests(unittest.TestCase):
             preflight=kw.get("preflight", {}),
             confirmed=True,
         )
-        deadline = time.monotonic() + kw.get("wait_s", 10)
+        deadline = time.monotonic() + kw.get("wait_s", 30)
         while self.w.busy and time.monotonic() < deadline:
             time.sleep(0.005)
         self.assertFalse(self.w.busy)

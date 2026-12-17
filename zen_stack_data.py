@@ -661,17 +661,19 @@ def save_height_mip_overlay(
     scale_x_um=None,
     scale_y_um=None,
     alpha=0.55,
+    png_bytes=None,
 ):
     """Atomically write a height-colormap + MIP-grayscale overlay PNG."""
-    png_bytes = render_height_view_png(
-        mip,
-        height_map_um,
-        mode="overlay",
-        roi_side_px=roi_side_px,
-        scale_x_um=scale_x_um,
-        scale_y_um=scale_y_um,
-        alpha=alpha,
-    )
+    if png_bytes is None:
+        png_bytes = render_height_view_png(
+            mip,
+            height_map_um,
+            mode="overlay",
+            roi_side_px=roi_side_px,
+            scale_x_um=scale_x_um,
+            scale_y_um=scale_y_um,
+            alpha=alpha,
+        )
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".png.tmp")
@@ -686,7 +688,9 @@ def save_height_mip_overlay(
     return path.name
 
 
-def save_gaussian_result(folder, fit_result, *, pixels=None, z_um=None, mip=None):
+def save_gaussian_result(
+    folder, fit_result, *, pixels=None, z_um=None, mip=None, overlay_png=None
+):
     """Persist ROI CSV, JSON summary, MIP fusion TIFF, height+MIP overlay PNG and numpy arrays atomically."""
     import csv
 
@@ -712,6 +716,7 @@ def save_gaussian_result(folder, fit_result, *, pixels=None, z_um=None, mip=None
             roi_side_px=fit_result.get("roi_side_px", 1),
             scale_x_um=fit_result.get("scale_x_um"),
             scale_y_um=fit_result.get("scale_y_um"),
+            png_bytes=overlay_png,
         )
     if z_um is not None:
         np.save(

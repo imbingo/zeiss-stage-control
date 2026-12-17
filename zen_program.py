@@ -337,6 +337,18 @@ class ProgramDevice:
         run_id = self.w.sequence_run_path.name if self.w.sequence_run_path else ""
         summary = None
         mip_info = None
+        overlay_png = None
+        if fit_error is None:
+            from zen_stack_data import render_height_view_png
+
+            overlay_png = render_height_view_png(
+                mip,
+                fit_result["height_map_um"],
+                mode="overlay",
+                roi_side_px=fit_result.get("roi_side_px", 1),
+                scale_x_um=scale_um[0],
+                scale_y_um=scale_um[1],
+            )
         folders = tuple(map(Path, folders))
         for folder in folders:
             folder.mkdir(parents=True, exist_ok=True)
@@ -373,7 +385,12 @@ class ProgramDevice:
                 })
                 continue
             summary = save_gaussian_result(
-                folder, fit_result, pixels=pixels_zyx, z_um=z_um_arr, mip=mip
+                folder,
+                fit_result,
+                pixels=pixels_zyx,
+                z_um=z_um_arr,
+                mip=mip,
+                overlay_png=overlay_png,
             )
             write_json(
                 folder / "stack.json",
