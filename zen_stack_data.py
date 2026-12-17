@@ -513,13 +513,187 @@ def save_mip_tiff(path, mip, *, scale_x_um=None, scale_y_um=None):
     }
 
 
+def expand_height_map(height_map_um, target_shape, roi_side_px=1):
+    """Expand a block-grid height map (n_rows, n_cols) onto full image shape (H, W)."""
+    hmap = np.asarray(height_map_um, dtype=np.float64)
+    if hmap.ndim != 2 or min(hmap.shape) < 1:
+        raise ValueError("高度图必须为非空二维矩阵")
+    height, width = int(target_shape[0]), int(target_shape[1])
+    side = max(1, int(roi_side_px))
+    if side == 1 and hmap.shape == (height, width):
+        return hmap
+    full = np.full((height, width), np.nan, dtype=np.float64)
+    repeated = np.repeat(np.repeat(hmap, side, axis=0), side, axis=1)
+    h_copy = min(height, repeated.shape[0])
+    w_copy = min(width, repeated.shape[1])
+    full[:h_copy, :w_copy] = repeated[:h_copy, :w_copy]
+    return full
+
+
+def render_height_view_png(
+    mip,
+    height_map_um,
+    *,
+    mode="overlay",
+    roi_side_px=1,
+    scale_x_um=None,
+    scale_y_um=None,
+    alpha=0.55,
+    dpi=120,
+):
+    """Render 'mip', 'height', or 'overlay' (height colormap on MIP grayscale) as PNG bytes.
+
+    Uses matplotlib's object-oriented Figure + FigureCanvasAgg so it is safe in worker threads.
+    """
+    import io
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    if mode not in ("mip", "height", "overlay"):
+        raise ValueError(f"不支持的视图模式：{mode}")
+    mip_arr = None if mip is None else np.asarray(mip)
+    if mode in ("mip", "overlay") and (mip_arr is None or mip_arr.ndim != 2 or min(mip_arr.shape) < 1):
+        raise ValueError("缺少有效的 MIP 二维灰度图像")
+    hmap = None if height_map_um is None else np.asarray(height_map_um, dtype=np.float64)
+    if mode in ("height", "overlay") and (hmap is None or hmap.ndim != 2 or min(hmap.shape) < 1):
+        raise ValueError("缺少有效的二维高度图矩阵")
+
+    if mip_arr is not None:
+        img_h, img_w = mip_arr.shape
+    else:
+        img_h, img_w = hmap.shape
+    aspect = img_w / max(img_h, 1)
+    fig_w = min(8.0, max(4.8, 4.6 * aspect + 1.2))
+    fig_h = max(3.6, min(6.2, fig_w / max(aspect, 0.5)))
+    fig = Figure(figsize=(fig_w, fig_h), dpi=dpi)
+    canvas = FigureCanvasAgg(fig)
+    ax = fig.add_subplot(111)
+
+    use_um = (
+        scale_x_um is not None
+        and scale_y_um is not None
+        and isfinite(float(scale_x_um))
+        and isfinite(float(scale_y_um))
+        and float(scale_x_um) > 0
+        and float(scale_y_um) > 0
+    )
+    extent = (
+        [0.0, img_w * float(scale_x_um), img_h * float(scale_y_um), 0.0]
+        if use_um
+        else None
+    )
+
+    if mode in ("mip", "overlay"):
+        low, high = np.percentile(mip_arr, [1, 99.5])
+        if high <= low:
+            low, high = float(np.min(mip_arr)), float(np.max(mip_arr))
+        if high <= low:
+            high = low + 1.0
+        ax.imshow(
+            mip_arr,
+            cmap="gray",
+            vmin=float(low),
+            vmax=float(high),
+            extent=extent,
+            interpolation="nearest",
+        )
+
+    if mode in ("height", "overlay"):
+        full_h = (
+            expand_height_map(hmap, (img_h, img_w), roi_side_px=roi_side_px)
+            if mip_arr is not None
+            else hmap
+        )
+        valid = np.isfinite(full_h)
+        if np.any(valid):
+            z_vals = full_h[valid]
+            z_low, z_high = np.percentile(z_vals, [1, 99])
+            if z_high <= z_low:
+                z_low, z_high = float(np.min(z_vals)), float(np.max(z_vals))
+            if z_high <= z_low:
+                z_low -= 0.5
+                z_high += 0.5
+            masked = np.ma.masked_invalid(full_h)
+            cmap = fig.canvas.figure.axes[0].figure.colormaps if hasattr(fig, "colormaps") else None
+            import matplotlib
+            cm = matplotlib.colormaps["turbo"].copy()
+            cm.set_bad(alpha=0.0 if mode == "overlay" else 1.0, color="none" if mode == "overlay" else "#1e293b")
+            im = ax.imshow(
+                masked,
+                cmap=cm,
+                vmin=float(z_low),
+                vmax=float(z_high),
+                alpha=float(alpha) if mode == "overlay" else 1.0,
+                extent=extent,
+                interpolation="nearest",
+            )
+            cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+            cbar.set_label("Z (µm)")
+        else:
+            ax.text(
+                0.5,
+                0.5,
+                "无有效高度数据",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
+                color="#f8fafc",
+            )
+
+    if use_um:
+        ax.set_xlabel("X (µm)")
+        ax.set_ylabel("Y (µm)")
+    else:
+        ax.set_xlabel("X (px)")
+        ax.set_ylabel("Y (px)")
+    fig.tight_layout()
+    buf = io.BytesIO()
+    canvas.print_png(buf)
+    return buf.getvalue()
+
+
+def save_height_mip_overlay(
+    path,
+    mip,
+    height_map_um,
+    *,
+    roi_side_px=1,
+    scale_x_um=None,
+    scale_y_um=None,
+    alpha=0.55,
+):
+    """Atomically write a height-colormap + MIP-grayscale overlay PNG."""
+    png_bytes = render_height_view_png(
+        mip,
+        height_map_um,
+        mode="overlay",
+        roi_side_px=roi_side_px,
+        scale_x_um=scale_x_um,
+        scale_y_um=scale_y_um,
+        alpha=alpha,
+    )
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".png.tmp")
+    try:
+        with tmp.open("wb") as handle:
+            handle.write(png_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return path.name
+
+
 def save_gaussian_result(folder, fit_result, *, pixels=None, z_um=None, mip=None):
-    """Persist ROI CSV, JSON summary, MIP fusion TIFF and numpy arrays into `folder` atomically."""
+    """Persist ROI CSV, JSON summary, MIP fusion TIFF, height+MIP overlay PNG and numpy arrays atomically."""
     import csv
 
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     mip_info = None
+    overlay_file = None
     if pixels is not None:
         np.save(folder / "images_zyx.npy", np.asarray(pixels), allow_pickle=False)
         if mip is None:
@@ -528,6 +702,14 @@ def save_gaussian_result(folder, fit_result, *, pixels=None, z_um=None, mip=None
         mip_info = save_mip_tiff(
             folder / "mip.tif",
             mip,
+            scale_x_um=fit_result.get("scale_x_um"),
+            scale_y_um=fit_result.get("scale_y_um"),
+        )
+        overlay_file = save_height_mip_overlay(
+            folder / "height_mip_overlay.png",
+            mip,
+            fit_result["height_map_um"],
+            roi_side_px=fit_result.get("roi_side_px", 1),
             scale_x_um=fit_result.get("scale_x_um"),
             scale_y_um=fit_result.get("scale_y_um"),
         )
@@ -596,6 +778,8 @@ def save_gaussian_result(folder, fit_result, *, pixels=None, z_um=None, mip=None
     if mip_info is not None:
         summary["mip_file"] = mip_info["file"]
         summary["mip_stats"] = mip_info
+    if overlay_file is not None:
+        summary["overlay_file"] = overlay_file
     if len(fit_result["rois"]) <= 4096:
         summary["rois"] = fit_result["rois"]
     from zen_records import write_json
@@ -884,16 +1068,17 @@ def export_stack(stack, destination, *, roi_area_px=None, stage_xy_um=(None, Non
         )
         np.save(temporary / "images_zyx.npy", stack.pixels, allow_pickle=False)
         np.save(temporary / "z_um.npy", stack.z_um, allow_pickle=False)
+        mip_arr = stack.mip()
         mip_info = save_mip_tiff(
             temporary / "mip.tif",
-            stack.mip(),
+            mip_arr,
             scale_x_um=stack.scale_x_um,
             scale_y_um=stack.scale_y_um,
         )
         fit_summary = None
         if roi_area_px is not None:
             fit_result = stack.fit_gaussian(roi_area_px, stage_xy_um=stage_xy_um)
-            fit_summary = save_gaussian_result(temporary, fit_result)
+            fit_summary = save_gaussian_result(temporary, fit_result, mip=mip_arr)
         provenance = dict(
             schema_version=1,
             source=stack.source,
@@ -906,6 +1091,8 @@ def export_stack(stack, destination, *, roi_area_px=None, stage_xy_um=(None, Non
             mip_stats=mip_info,
             height_map_computed=fit_summary is not None,
         )
+        if fit_summary is not None:
+            provenance["overlay_file"] = fit_summary.get("overlay_file")
         if fit_summary is not None:
             provenance["gaussian_fit"] = {
                 "roi_area_px": fit_summary["roi_area_px"],

@@ -284,7 +284,7 @@ class MarkView(QWidget):
 
 
 class MipPreviewStrip(QWidget):
-    """Compact live MIP fusion preview strip shown during/after Z-stack scans."""
+    """Compact live MIP / height-map / overlay preview strip shown during/after Z-stack scans."""
 
     def __init__(self):
         super().__init__()
@@ -293,69 +293,137 @@ class MipPreviewStrip(QWidget):
         self.thumb.setFixedSize(96, 64)
         self.thumb.setAlignment(Qt.AlignCenter)
         self.info = label("", wrap=True)
-        self.view_button = QPushButton("查看 MIP 大图", clicked=self.open_dialog)
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("高度+灰度融合图", "overlay")
+        self.mode_combo.addItem("MIP 灰度图", "mip")
+        self.mode_combo.addItem("高度伪彩图", "height")
+        self.mode_combo.currentIndexChanged.connect(self._render_current)
+        self.view_button = QPushButton("查看大图", clicked=self.open_dialog)
         lay.addWidget(self.thumb)
         lay.addWidget(self.info, 1)
+        lay.addWidget(self.mode_combo)
         lay.addWidget(self.view_button)
         self.mip_path = None
+        self._last_data = None
         self._last_title = ""
         self.clear()
 
     def clear(self):
         self.mip_path = None
+        self._last_data = None
         self._last_title = ""
         self.thumb.clear()
         self.info.setText("")
         self.setVisible(False)
+
+    def _pixmap_for_mode(self, mode, max_w, max_h):
+        data = self._last_data or {}
+        mip_path = data.get("mip_path")
+        overlay_path = data.get("overlay_path")
+        height_path = data.get("height_map_path")
+        if mode == "overlay" and overlay_path and Path(overlay_path).is_file():
+            pix = QPixmap(str(overlay_path))
+            if not pix.isNull():
+                return pix.scaled(max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        if mode == "height" and height_path and Path(height_path).is_file():
+            import numpy as np
+            from zen_stack_data import render_height_view_png
+
+            hmap = np.load(height_path, allow_pickle=False)
+            scale = data.get("scale_um") or (None, None)
+            png = render_height_view_png(
+                None,
+                hmap,
+                mode="height",
+                roi_side_px=data.get("roi_side_px", 1),
+                scale_x_um=scale[0],
+                scale_y_um=scale[1],
+            )
+            pix = QPixmap()
+            pix.loadFromData(png, "PNG")
+            if not pix.isNull():
+                return pix.scaled(max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        if mip_path and Path(mip_path).is_file():
+            import tifffile
+            from .stack_data import grayscale_pixmap
+
+            return grayscale_pixmap(tifffile.imread(mip_path), max_w, max_h)
+        return QPixmap()
+
+    def _render_current(self, *_):
+        if not self._last_data:
+            return
+        try:
+            mode = self.mode_combo.currentData() or "mip"
+            pix = self._pixmap_for_mode(mode, 96, 64)
+            if not pix.isNull():
+                self.thumb.setPixmap(pix)
+        except Exception:
+            pass
 
     def update_mip(self, data):
         path = data.get("mip_path")
         if not path or not Path(path).is_file():
             return
         try:
-            import tifffile
-            from .stack_data import grayscale_pixmap
-
-            arr = tifffile.imread(path)
-            self.thumb.setPixmap(grayscale_pixmap(arr, 96, 64))
+            self._last_data = dict(data)
+            self.mip_path = str(path)
             stats = data.get("mip_stats") or {}
-            w = stats.get("width", arr.shape[1])
-            h = stats.get("height", arr.shape[0])
+            w = stats.get("width")
+            h = stats.get("height")
+            if not (w and h):
+                import tifffile
+
+                arr = tifffile.imread(path)
+                h, w = arr.shape[:2]
             planes = data.get("planes")
             z_um = data.get("z_um")
-            parts = [f"最新 MIP 融合图 · {w}×{h} px"]
+            parts = [f"最新 Z-stack 预览 · {w}×{h} px"]
             if planes:
                 parts.append(f"{planes} 层")
             if z_um is not None:
                 parts.append(f"Z = {float(z_um):.3f} µm")
             summary = " · ".join(parts)
-            self.mip_path = str(path)
             self._last_title = summary
             self.info.setText(summary)
             self.thumb.setToolTip(self.mip_path)
             self.info.setToolTip(self.mip_path)
+            self._render_current()
             self.setVisible(True)
         except Exception:
             pass
 
     def open_dialog(self):
-        if not self.mip_path or not Path(self.mip_path).is_file():
+        if not self._last_data:
             return
         try:
-            import tifffile
             from PySide6.QtWidgets import QDialog
-            from .stack_data import grayscale_pixmap
 
-            arr = tifffile.imread(self.mip_path)
             dlg = QDialog(self)
-            dlg.setWindowTitle(self._last_title or "MIP 最大光强投影融合图")
-            dlg.resize(720, 560)
+            dlg.setWindowTitle(self._last_title or "MIP / 高度融合图")
+            dlg.resize(760, 600)
             lay = vbox(dlg)
-            lay.addWidget(label(f"{self._last_title}\n文件：{self.mip_path}", wrap=True))
+            head = hbox()
+            head.addWidget(QLabel("显示模式："))
+            combo = QComboBox()
+            combo.addItem("高度+灰度融合图", "overlay")
+            combo.addItem("MIP 灰度图", "mip")
+            combo.addItem("高度伪彩图", "height")
+            combo.setCurrentIndex(self.mode_combo.currentIndex())
+            head.addWidget(combo)
+            head.addWidget(label(self._last_title, wrap=True), 1)
+            lay.addLayout(head)
             pic = QLabel()
             pic.setAlignment(Qt.AlignCenter)
-            pic.setPixmap(grayscale_pixmap(arr, 680, 460))
             lay.addWidget(pic, 1)
+
+            def refresh(*_):
+                pix = self._pixmap_for_mode(combo.currentData() or "mip", 720, 480)
+                if not pix.isNull():
+                    pic.setPixmap(pix)
+
+            combo.currentIndexChanged.connect(refresh)
+            refresh()
             dlg.exec()
         except Exception:
             pass

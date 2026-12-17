@@ -380,6 +380,7 @@ class ProgramDevice:
                 {
                     **stack_meta,
                     "mip_stats": mip_info,
+                    "overlay_file": summary.get("overlay_file") if summary else None,
                     "gaussian_fit": {
                         "z_um": peak_z_um,
                         "center_z_method": fit_result["center_z_method"],
@@ -402,6 +403,10 @@ class ProgramDevice:
                         "experiment": name,
                         "output_name": output_name,
                         "mip_path": str(folders[0] / "mip.tif"),
+                        "overlay_path": None if fit_error is not None else str(folders[0] / "height_mip_overlay.png"),
+                        "height_map_path": None if fit_error is not None else str(folders[0] / "roi_height_map_um.npy"),
+                        "roi_side_px": 1 if fit_error is not None else int(fit_result["roi_side_px"]),
+                        "scale_um": [float(scale_um[0]), float(scale_um[1])],
                         "planes": int(pixels_zyx.shape[0]),
                         "z_um": None if fit_error is not None else peak_z_um,
                         "mip_stats": mip_info,

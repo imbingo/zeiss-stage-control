@@ -424,8 +424,18 @@ class StackDataTests(unittest.TestCase):
             provenance = json.loads((exported / "source.json").read_text(encoding="utf-8"))
             self.assertEqual(provenance["mip_file"], "mip.tif")
             self.assertEqual(provenance["mip_stats"]["max"], 900.0)
+            from zen_stack_data import render_height_view_png, save_height_mip_overlay
+            hmap = np.array([[100.2, 100.5, np.nan], [100.8, 101.0, 101.2]])
+            for mode in ("mip", "height", "overlay"):
+                png = render_height_view_png(mip, hmap, mode=mode, scale_x_um=0.25, scale_y_um=0.25)
+                self.assertTrue(png.startswith(b"\x89PNG"))
+            overlay_file = root / "height_mip_overlay.png"
+            save_height_mip_overlay(overlay_file, mip, hmap, scale_x_um=0.25, scale_y_um=0.25)
+            self.assertTrue(overlay_file.is_file())
+            self.assertTrue(overlay_file.read_bytes().startswith(b"\x89PNG"))
 
 
 if __name__ == "__main__":
     unittest.main()
+
 

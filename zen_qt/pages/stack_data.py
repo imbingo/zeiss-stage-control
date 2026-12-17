@@ -20,10 +20,17 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QHeaderView,
+    QComboBox,
     QWidget,
 )
 from .. import worker
-from zen_stack_data import load_stack, export_stack, save_mip_tiff
+from zen_stack_data import (
+    load_stack,
+    export_stack,
+    save_mip_tiff,
+    render_height_view_png,
+    save_height_mip_overlay,
+)
 
 
 def grayscale_pixmap(array, max_w=640, max_h=400):
@@ -158,10 +165,17 @@ class StackDataDialog(QDialog):
         mip_tab = QWidget()
         mip_lay = QVBoxLayout(mip_tab)
         mip_head = QHBoxLayout()
-        self.mip_info = QLabel("读取 Z-stack 后自动生成最大光强投影融合图（MIP）。")
+        self.view_mode_combo = QComboBox()
+        self.view_mode_combo.addItem("MIP 灰度图", "mip")
+        self.view_mode_combo.addItem("高度+灰度融合图", "overlay")
+        self.view_mode_combo.addItem("高度伪彩图", "height")
+        self.view_mode_combo.currentIndexChanged.connect(self._refresh_visual_view)
+        self.mip_info = QLabel("读取 Z-stack 后自动生成最大光强投影灰度图（MIP）；拟合后可切换高度图与融合图。")
         self.mip_info.setWordWrap(True)
         self.save_mip_button = QPushButton("另存 MIP 融合图…", clicked=self.choose_save_mip)
         self.save_mip_button.setEnabled(False)
+        mip_head.addWidget(QLabel("显示模式："))
+        mip_head.addWidget(self.view_mode_combo)
         mip_head.addWidget(self.mip_info, 1)
         mip_head.addWidget(self.save_mip_button)
         mip_lay.addLayout(mip_head)
@@ -169,10 +183,10 @@ class StackDataDialog(QDialog):
         self.mip_image.setAlignment(Qt.AlignCenter)
         self.mip_image.setMinimumHeight(260)
         mip_lay.addWidget(self.mip_image, 1)
-        self.tabs.addTab(mip_tab, "MIP 最大光强投影融合图")
+        self.tabs.addTab(mip_tab, "MIP / 高度融合图")
         layout.addWidget(self.tabs, 1)
         foot = QLabel(
-            "导出保留原始 uint8/uint16 图像，生成 MIP 融合图（mip.tif）、图像数组 ZYX、逐层 Z 数组（µm）、TIFF+XML、ROI 高斯峰值 CSV/NPY 和来源指纹。"
+            "导出保留原始 uint8/uint16 图像，生成 MIP 灰度图（mip.tif）、高度+灰度融合图（height_mip_overlay.png）、图像数组 ZYX、逐层 Z 数组（µm）、TIFF+XML、ROI 高斯峰值 CSV/NPY 和来源指纹。"
         )
         foot.setWordWrap(True)
         layout.addWidget(foot)
@@ -208,7 +222,7 @@ class StackDataDialog(QDialog):
         self.roi_table.setRowCount(0)
         self.mip_image.clear()
         self.mip_image.setText("尚未加载 Z-stack 图像")
-        self.mip_info.setText("读取 Z-stack 后自动生成最大光强投影融合图（MIP）。")
+        self.mip_info.setText("读取 Z-stack 后自动生成最大光强投影灰度图（MIP）；拟合后可切换高度图与融合图。")
         self.save_mip_button.setEnabled(False)
         self.fit_button.setEnabled(False)
         self.export_button.setEnabled(False)
@@ -220,6 +234,7 @@ class StackDataDialog(QDialog):
         self.fit_button.setEnabled(not busy and self.stack is not None)
         self.export_button.setEnabled(not busy and self.stack is not None)
         self.save_mip_button.setEnabled(not busy and self.mip_array is not None)
+        self.view_mode_combo.setEnabled(not busy)
         self.close_button.setEnabled(not busy)
         self.roi_area_spin.setEnabled(not busy)
         self.stage_x_edit.setEnabled(not busy)
@@ -334,20 +349,58 @@ class StackDataDialog(QDialog):
         )
 
     def _render_mip(self, stack):
+        self.mip_array = stack.mip()
+        self._refresh_visual_view()
+
+    def _refresh_visual_view(self, *_):
+        if self.mip_array is None or self.stack is None:
+            return
         import numpy as np
 
-        mip = stack.mip()
-        self.mip_array = mip
-        pix = grayscale_pixmap(
+        mode = self.view_mode_combo.currentData() or "mip"
+        mip = self.mip_array
+        stack = self.stack
+        if mode == "mip":
+            pix = grayscale_pixmap(
+                mip,
+                max(480, self.mip_image.width()),
+                max(300, self.mip_image.height()),
+            )
+            self.mip_image.setPixmap(pix)
+            self.mip_info.setText(
+                f"MIP 灰度图 · {mip.shape[1]} × {mip.shape[0]} px · "
+                f"{mip.dtype} · 灰度范围 {float(np.min(mip)):.0f}–{float(np.max(mip)):.0f} · "
+                f"像素尺寸 {stack.scale_x_um:.4g} × {stack.scale_y_um:.4g} µm/px"
+            )
+            return
+        if self.fit_result is None:
+            self.mip_image.clear()
+            self.mip_image.setText("请先点击「高斯峰值拟合定 Z」，再查看高度图或高度+灰度融合图。")
+            self.mip_info.setText("尚未执行高斯峰值拟合，暂无高度图数据。")
+            return
+        png_bytes = render_height_view_png(
             mip,
-            max(480, self.mip_image.width()),
-            max(300, self.mip_image.height()),
+            self.fit_result["height_map_um"],
+            mode=mode,
+            roi_side_px=self.fit_result.get("roi_side_px", 1),
+            scale_x_um=stack.scale_x_um,
+            scale_y_um=stack.scale_y_um,
         )
-        self.mip_image.setPixmap(pix)
+        pix = QPixmap()
+        pix.loadFromData(png_bytes, "PNG")
+        self.mip_image.setPixmap(
+            pix.scaled(
+                max(480, self.mip_image.width()),
+                max(300, self.mip_image.height()),
+                Qt.KeepAspectRatio,
+                Qt.SmoothTransformation,
+            )
+        )
+        title = "高度+灰度融合图" if mode == "overlay" else "高度伪彩图"
         self.mip_info.setText(
-            f"MIP 最大光强投影融合图 · {mip.shape[1]} × {mip.shape[0]} px · "
-            f"{mip.dtype} · 灰度范围 {float(np.min(mip)):.0f}–{float(np.max(mip)):.0f} · "
-            f"像素尺寸 {stack.scale_x_um:.4g} × {stack.scale_y_um:.4g} µm/px"
+            f"{title} · 区域 {self.fit_result['roi_side_px']}×{self.fit_result['roi_side_px']} px · "
+            f"有效 ROI {self.fit_result['valid_roi_count']}/{self.fit_result['roi_count']} · "
+            f"Z 范围 {self.fit_result['min_z_um']:.3f}–{self.fit_result['max_z_um']:.3f} µm"
         )
 
     def done_result(self, tag, value):
@@ -369,7 +422,7 @@ class StackDataDialog(QDialog):
             self.status.setText(
                 f"数据校验通过 · {value.pixels.shape[0]} 层 · "
                 f"{value.pixels.shape[2]} × {value.pixels.shape[1]} · {value.pixels.dtype}\n"
-                f"Z 来源：{value.z_source}；已生成 MIP 最大光强投影融合图，本轮未计算高度图。"
+                f"Z 来源：{value.z_source}；已生成 MIP 最大光强投影灰度图，本轮未计算高度图。"
             )
         elif tag.endswith(":fit"):
             self.fit_result = value
@@ -388,6 +441,7 @@ class StackDataDialog(QDialog):
                 )
                 for col, text in enumerate(cells):
                     self.roi_table.setItem(row, col, QTableWidgetItem(text))
+            self._refresh_visual_view()
             self.tabs.setCurrentIndex(1)
             self.status.setText(
                 f"高斯峰值拟合完成 · 区域 {value['roi_side_px']}×{value['roi_side_px']} px "
@@ -398,7 +452,7 @@ class StackDataDialog(QDialog):
             saved_path, _ = value
             self.status.setText(f"MIP 最大光强投影融合图已保存：{saved_path}")
         else:
-            self.status.setText(f"算法输入已保存：{value}\n" + ("包含 MIP 融合图与高斯峰值拟合结果。" if self.fit_result is not None else "包含 MIP 融合图；未执行高度图计算。"))
+            self.status.setText(f"算法输入已保存：{value}\n" + ("包含 MIP 灰度图、高度+灰度融合图与高斯峰值拟合结果。" if self.fit_result is not None else "包含 MIP 灰度图；未执行高度图计算。"))
         self.set_busy(False)
 
     def failed(self, tag, error):
