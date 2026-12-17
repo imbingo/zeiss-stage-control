@@ -496,8 +496,9 @@ def save_mip_tiff(path, mip, *, scale_x_um=None, scale_y_um=None):
         kwargs["resolution"] = (1e4 / float(scale_x_um), 1e4 / float(scale_y_um))
         kwargs["resolutionunit"] = "CENTIMETER"
     try:
-        tifffile.imwrite(tmp, arr, **kwargs)
-        with tmp.open("rb") as handle:
+        with tmp.open("wb") as handle:
+            tifffile.imwrite(handle, arr, **kwargs)
+            handle.flush()
             os.fsync(handle.fileno())
         tmp.replace(path)
     finally:
