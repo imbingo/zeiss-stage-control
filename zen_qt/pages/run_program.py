@@ -309,21 +309,85 @@ class RunCenter(QWidget):
         self._running_id = None
         self._tree_items = {}
         self._verdict_kind = "idle"
-        lay, head = _page(self, "运行中心", "选择配方 → 核对 → 启动；结论显示在中间上方")
+        from PySide6.QtWidgets import QFrame, QFormLayout, QToolButton, QSizePolicy
+
+        layout_prefs = app.preferences.data.get("run_layout", {})
+        if not isinstance(layout_prefs, dict):
+            layout_prefs = {}
+        self._task_width = int(layout_prefs.get("task_width", 248))
+        self._task_width = max(220, min(420, self._task_width))
+        self._task_collapsed = bool(layout_prefs.get("task_collapsed", False))
+
+        lay = vbox(self, spacing=5, margins=(8, 6, 8, 5))
+        head_row = QWidget()
+        head_row.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        head = hbox(head_row, spacing=6, margins=0)
         for title, fn in [
             ("查看配方", lambda: app.navigate("recipes")),
             ("完整任务", self.clear_scope),
             ("离线演示", self.demo),
         ]:
             head.addWidget(QPushButton(title, clicked=fn))
-        split = QSplitter()
-        lay.addWidget(split, 1)
-        left = QWidget()
-        ll = vbox(left, margins=0)
-        task = Card("本次任务")
+        head.addStretch(1)
+        # Share the always-visible topbar stop button to avoid duplicate stop controls.
+        self.stop_button = app.stop_button
+        self.plan_toggle = QPushButton("任务概览")
+        self.plan_toggle.setCheckable(True)
+        self.plan_toggle.setChecked(False)
+        head.addWidget(self.plan_toggle)
+        lay.addWidget(head_row)
+
+        body_row = QWidget()
+        body_lay = hbox(body_row, spacing=5, margins=0)
+        lay.addWidget(body_row, 1)
+
+        # Collapsed 28px restore rail for the left task panel.
+        self.task_rail = QFrame()
+        self.task_rail.setObjectName("taskRail")
+        self.task_rail.setFixedWidth(28)
+        rail_lay = vbox(self.task_rail, spacing=6, margins=(2, 6, 2, 6))
+        self.expand_task_button = QToolButton()
+        self.expand_task_button.setObjectName("collapseBtn")
+        self.expand_task_button.setText("▶")
+        self.expand_task_button.setToolTip("展开左侧任务配置栏")
+        self.expand_task_button.setFixedSize(22, 24)
+        self.expand_task_button.clicked.connect(lambda: self.set_task_collapsed(False))
+        rail_lay.addWidget(self.expand_task_button, 0, Qt.AlignHCenter)
+        rail_text = label("任\n务", role="muted")
+        rail_text.setAlignment(Qt.AlignCenter)
+        rail_text.setStyleSheet("font-size:11px;")
+        rail_lay.addWidget(rail_text)
+        rail_lay.addStretch(1)
+        body_lay.addWidget(self.task_rail)
+
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        self.split = split
+        body_lay.addWidget(split, 1)
+
+        # Left task panel (compact, vertically scrollable, no horizontal scrollbar).
+        left = QFrame()
+        left.setObjectName("panel")
+        ll = vbox(left, spacing=5, margins=(8, 7, 8, 7))
+        task_head = QWidget()
+        th_lay = hbox(task_head, spacing=4, margins=0)
+        th_lay.addWidget(label("本次任务", role="h3"))
+        th_lay.addStretch(1)
+        self.collapse_task_button = QToolButton()
+        self.collapse_task_button.setObjectName("collapseBtn")
+        self.collapse_task_button.setText("◀")
+        self.collapse_task_button.setToolTip("收起左侧任务配置栏")
+        self.collapse_task_button.setFixedSize(22, 22)
+        self.collapse_task_button.clicked.connect(lambda: self.set_task_collapsed(True))
+        th_lay.addWidget(self.collapse_task_button)
+        ll.addWidget(task_head)
+
         self.recipes = QComboBox()
+        self.recipes.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.recipes.setMinimumContentsLength(10)
         self.recipes.currentIndexChanged.connect(self.selection_changed)
-        task.add(self.recipes)
+        ll.addWidget(self.recipes)
+
         self.mode = QComboBox()
         self.mode.addItem("正式运行", "production")
         self.mode.addItem("工程试运行", "engineering")
@@ -331,11 +395,24 @@ class RunCenter(QWidget):
         self.mode.currentIndexChanged.connect(
             lambda _: self.invalidate(clear_confirmations=True)
         )
-        task.add(self.mode)
-        self.version_label = label("请选择配方", wrap=True)
-        task.add(self.version_label)
-        self.summary = label("", wrap=True)
-        task.add(self.summary)
+        ll.addWidget(self.mode)
+
+        self.version_label = label("请选择配方", role="muted", wrap=True)
+        self.version_label.setStyleSheet("font-size:11.5px;")
+        ll.addWidget(self.version_label)
+        self.summary = label("", role="muted", wrap=True)
+        self.summary.setStyleSheet("font-size:11.5px;")
+        ll.addWidget(self.summary)
+
+        identity = QWidget()
+        form = QFormLayout(identity)
+        form.setContentsMargins(0, 2, 0, 2)
+        form.setHorizontalSpacing(6)
+        form.setVerticalSpacing(4)
+        form.addRow("样品", app.sample_edit)
+        form.addRow("操作员", app.operator_edit)
+        ll.addWidget(identity)
+
         self.output = QLineEdit(
             str(
                 app.preferences.data.get(
@@ -343,76 +420,87 @@ class RunCenter(QWidget):
                 )
             )
         )
-        self.output.textChanged.connect(self.invalidate)
-        from PySide6.QtWidgets import QFormLayout
-
-        identity = QWidget()
-        form = QFormLayout(identity)
-        form.setContentsMargins(0, 0, 0, 0)
-        form.addRow("样品 / 批次", app.sample_edit)
-        form.addRow("操作员", app.operator_edit)
-        task.add(identity)
-        self.output.setToolTip("图像与测量数据输出目录")
+        self.output.setToolTip("图像与测量数据输出目录：\n" + self.output.text())
+        self.output.textChanged.connect(self._output_text_changed)
         output_row = QWidget()
-        orow = hbox(output_row, margins=0)
-        orow.addWidget(label("输出目录", role="muted"))
+        orow = hbox(output_row, spacing=4, margins=0)
+        orow.addWidget(label("目录", role="muted"))
         orow.addWidget(self.output, 1)
-        orow.addWidget(QPushButton("…", clicked=self.choose_output, toolTip="选择图像输出目录"))
-        task.add(output_row)
+        browse_btn = QPushButton("…", clicked=self.choose_output, toolTip="选择图像输出目录")
+        browse_btn.setFixedWidth(28)
+        orow.addWidget(browse_btn)
+        ll.addWidget(output_row)
+
         self.include_mip = QCheckBox("本次同时输出 MIP 与融合图")
         self.include_mip.setChecked(True)
         self.include_mip.setToolTip("关闭后仍保存逐层图像；测高步骤继续计算高度图。独立堆栈仅保存原始层。")
         self.include_mip.toggled.connect(self.invalidate)
         self.include_mip.hide()
-        task.add(self.include_mip)
-        ll.addWidget(task)
-        check = Card("执行前检查")
-        self.path_confirm = QCheckBox("已核对装夹、运动路径及允许 Z 范围")
+        ll.addWidget(self.include_mip)
+
+        sep = QFrame()
+        sep.setFrameShape(QFrame.HLine)
+        sep.setStyleSheet(f"border:none; border-top:1px solid {theme.LINE}; max-height:1px;")
+        ll.addWidget(sep)
+
+        ll.addWidget(label("执行前检查", role="h3"))
+        self.path_confirm = QCheckBox("已核对装夹、路径及允许 Z 范围")
         self.load_confirm = QCheckBox("已验证实验不换物镜、不恢复未知位置")
         for c in (self.path_confirm, self.load_confirm):
+            c.setStyleSheet("font-size:12px;")
             c.toggled.connect(self.refresh_enabled)
-            check.add(c)
-        self.status = label("请选择配方，查看完整步骤。", wrap=True)
-        check.add(self.status)
+            ll.addWidget(c)
+        self.status = label("请选择配方，查看完整步骤。", role="muted", wrap=True)
+        self.status.setStyleSheet("font-size:11.5px;")
+        ll.addWidget(self.status)
         self._next_action_cb = None
         self.next_action = QPushButton()
         self.next_action.clicked.connect(
             lambda: self._next_action_cb() if self._next_action_cb else None
         )
         self.next_action.hide()
-        check.add(self.next_action)
+        ll.addWidget(self.next_action)
+
+        action_btns = QWidget()
+        ab_lay = hbox(action_btns, spacing=6, margins=0)
         self.check_button = QPushButton("执行前检查", clicked=self.preflight)
         self.start_button = QPushButton("启动任务", clicked=self.start)
         self.start_button.setObjectName("primary")
-        check.add(self.check_button)
-        check.add(self.start_button)
-        ll.addWidget(check)
-        ll.addStretch()
-        # Short windows scroll the task column instead of squashing the
-        # fields and pushing the start button off-screen.
+        ab_lay.addWidget(self.check_button, 1)
+        ab_lay.addWidget(self.start_button, 1)
+        ll.addWidget(action_btns)
+        ll.addStretch(1)
+
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
         left_scroll.setFrameShape(QScrollArea.NoFrame)
         left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         left_scroll.setWidget(left)
-        left_scroll.setMinimumWidth(250)
+        left_scroll.setMinimumWidth(220)
+        self.task_scroll = left_scroll
         split.addWidget(left_scroll)
-        center = Card("测量与采集")
+
+        # Center measurement viewport (flat panel, maximized width & height).
+        center = QFrame()
+        center.setObjectName("panel")
+        center_lay = vbox(center, spacing=4, margins=(6, 5, 6, 5))
+        self.center_panel = center
         self.verdict = QLabel()
         self.verdict.setWordWrap(True)
         self.verdict.setTextFormat(Qt.RichText)
-        center.add(self.verdict)
+        center_lay.addWidget(self.verdict)
+        from .height_view import FailedStackButton, HeightView
+        self.failed_stack = FailedStackButton()
+        center_lay.addWidget(self.failed_stack)
+
         self.tabs = QTabWidget()
         self.measure = MeasurementView()
         self.marks = MarkView()
-        self.tabs.addTab(self.measure, "物料测角 · 路径 / Z 散点")
-        self.tabs.addTab(self.marks, "上下 mark · 图像")
-        from .height_view import FailedStackButton, HeightView
-        self.failed_stack = FailedStackButton()
-        center.add(self.failed_stack)
+        self.tabs.addTab(self.measure, "测角路径")
+        self.tabs.addTab(self.marks, "Mark 图像")
         from .run_images import ExportBar, RunImages
         self.mip_preview = RunImages()
-        # Wide view shares the exact same browser, with stop controls still accessible.
+        # Wide view shares the exact same browser, with topbar stop control still accessible.
         self.image_page = QWidget()
         normal = vbox(self.image_page, margins=0)
         normal.addWidget(self.mip_preview)
@@ -423,7 +511,7 @@ class RunCenter(QWidget):
 
         def switch_view(on):
             (expanded if on else normal).addWidget(self.mip_preview)
-            split.setHidden(on)
+            body_row.setHidden(on)
             wide.setVisible(on)
             self.plan_toggle.setDisabled(on)
             self.mip_preview.show()
@@ -436,26 +524,28 @@ class RunCenter(QWidget):
         )
         self.mip_preview.follow.toggled.connect(self._follow_changed)
         self.heights = HeightView()
-        self.tabs.addTab(self.heights, "多面高度 · 数据")
+        self.tabs.addTab(self.heights, "多面高度")
         self.image_tab = self.tabs.addTab(self.image_page, "图像预览")
         self.tabs.tabBarClicked.connect(self._hold_tab)
-        center._lay.addWidget(self.tabs, 1)
-        self.current_action = label("当前动作：等待开始", wrap=True)
-        center.add(self.current_action)
+        center_lay.addWidget(self.tabs, 1)
+
+        footer = QWidget()
+        footer_lay = hbox(footer, spacing=8, margins=(2, 0, 2, 0))
+        self.current_action = label("当前动作：等待开始", role="muted", wrap=True)
+        self.current_action.setStyleSheet("font-size:12px;")
+        footer_lay.addWidget(self.current_action, 1)
         self.exports = ExportBar()
-        center.add(self.exports)
+        footer_lay.addWidget(self.exports)
+        center_lay.addWidget(footer)
         split.addWidget(center)
-        right = Card("任务概览")
-        self.stop_button = QPushButton("停止后续步骤", clicked=app.stop)
-        self.stop_button.setToolTip(
-            "软件停止：不再下发后续步骤，当前设备动作会执行完。不是硬件急停。"
-        )
-        self.stop_button.setObjectName("danger")
-        self.stop_button.setProperty("idle", True)
-        head.addWidget(self.stop_button)
+
+        # Right overview panel (collapsed by default).
+        right = QFrame()
+        right.setObjectName("panel")
+        right_lay = vbox(right, spacing=4, margins=(6, 6, 6, 6))
         self.steps = QTreeWidget()
         self.steps.setHeaderLabels(["步骤 / 动作", "状态"])
-        self.steps.setMinimumWidth(260)
+        self.steps.setMinimumWidth(220)
         self.steps.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.steps.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         from .results_panel import ResultsPanel
@@ -463,25 +553,60 @@ class RunCenter(QWidget):
         self.side_tabs = QTabWidget()
         self.side_tabs.addTab(self.overview, "测量结果")
         self.side_tabs.addTab(self.steps, "执行计划")
-        right.add(self.side_tabs)
+        right_lay.addWidget(self.side_tabs, 1)
         self.result_label = label(self.IDLE_RESULT, wrap=True)
-        right.add(self.result_label)
+        self.result_label.setStyleSheet("font-size:11.5px;")
+        right_lay.addWidget(self.result_label)
         split.addWidget(right)
-        split.setSizes([290, 680, 320])
+        split.setSizes([self._task_width, 960, 280])
+        split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
+        split.setStretchFactor(2, 0)
+        split.splitterMoved.connect(self._on_splitter_moved)
         right.hide()
         self.plan_card = right
-        self.plan_toggle = QPushButton("任务概览")
-        self.plan_toggle.setCheckable(True);self.plan_toggle.setChecked(False)
         self.plan_toggle.toggled.connect(right.setVisible)
-        head.addWidget(self.plan_toggle)
 
+        self.set_task_collapsed(self._task_collapsed, persist=False)
 
         app.sample_edit.textChanged.connect(
             lambda _: self.invalidate(clear_confirmations="path")
         )
         app.operator_edit.textChanged.connect(self.invalidate)
         self.reset_result()
+
+    def _output_text_changed(self, text):
+        self.output.setToolTip("图像与测量数据输出目录：\n" + text)
+        self.invalidate()
+
+    def _save_layout_prefs(self):
+        self.app.preferences.update(
+            run_layout={
+                "task_width": int(self._task_width),
+                "task_collapsed": bool(self._task_collapsed),
+            }
+        )
+
+    def _on_splitter_moved(self, *_):
+        if self._task_collapsed:
+            return
+        sizes = self.split.sizes()
+        if sizes and sizes[0] >= 220:
+            self._task_width = min(420, int(sizes[0]))
+            self._save_layout_prefs()
+
+    def set_task_collapsed(self, collapsed, *, persist=True):
+        self._task_collapsed = bool(collapsed)
+        self.task_scroll.setVisible(not self._task_collapsed)
+        self.task_rail.setVisible(self._task_collapsed)
+        if not self._task_collapsed:
+            sizes = self.split.sizes()
+            total = sum(sizes) or 1200
+            right_w = sizes[2] if len(sizes) > 2 and self.plan_card.isVisible() else 0
+            center_w = max(400, total - self._task_width - right_w)
+            self.split.setSizes([self._task_width, center_w, right_w or 280])
+        if persist:
+            self._save_layout_prefs()
 
     IDLE_RESULT = "任务：未开始\n对位分析：待 SOMA"
     VERDICT_COLORS = {
@@ -498,18 +623,29 @@ class RunCenter(QWidget):
 
         self._verdict_kind = kind
         bg, ink, line = self.VERDICT_COLORS[kind]
-        size = 14 if kind == "idle" else 20
-        text = f'<div style="font-size:{size}px;font-weight:700;color:{ink}">{escape(title)}</div>'
-        if simulated:
-            text = (
-                f'<div style="font-weight:700;color:{theme.WARN}">离线演示结果 · 非现场数据</div>'
-                + text
+        compact = kind in ("idle", "run")
+        size = 12 if compact else 14
+        prefix = (
+            f'<span style="font-weight:700;color:{theme.WARN}">[离线演示] </span>'
+            if simulated
+            else ""
+        )
+        if simulated and not compact:
+            prefix = (
+                f'<span style="font-size:11.5px;font-weight:700;color:{theme.WARN}">离线演示结果 · 非现场数据</span>'
+                f' <span style="color:{theme.MUTED}">|</span> '
             )
+        text = f'{prefix}<span style="font-size:{size}px;font-weight:700;color:{ink}">{escape(title)}</span>'
         if detail:
-            text += f'<div style="color:{theme.INK}">{escape(detail).replace(chr(10), "<br>")}</div>'
+            if compact:
+                flat = " · ".join(line.strip() for line in detail.splitlines() if line.strip())
+                text += f' <span style="font-size:11.5px;color:{theme.MUTED}">{escape(flat)}</span>'
+            else:
+                text += f'<div style="font-size:12px;color:{theme.INK};margin-top:2px;">{escape(detail).replace(chr(10), "<br>")}</div>'
         self.verdict.setText(text)
+        pad = "4px 8px" if compact else "5px 10px"
         self.verdict.setStyleSheet(
-            f"background:{bg}; border:1px solid {line}; border-radius:8px; padding:8px 10px;"
+            f"background:{bg}; border:1px solid {line}; border-radius:6px; padding:{pad};"
         )
 
     def next_step(self):
@@ -1309,12 +1445,13 @@ class RunCenter(QWidget):
         self.refresh_identity()
         self.refresh_guide()
         w = self.app.workflow
-        self.stop_button.setEnabled(
+        active = (
             bool(w and w.busy)
             or getattr(self, "_pending_click", None) is not None
             or getattr(self, "_auto_start_token", None) is not None
         )
-        idle = not self.stop_button.isEnabled()
+        self.stop_button.setEnabled(True)
+        idle = not active
         if self.stop_button.property("idle") != idle:
             self.stop_button.setProperty("idle", idle)
             self.stop_button.style().unpolish(self.stop_button)

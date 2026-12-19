@@ -210,7 +210,7 @@ class ExportBar(QWidget):
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.check_export)
-        lay = hbox(self)
+        lay = hbox(self, spacing=6, margins=0)
         self.buttons = {}
         for name in ("测量目录", "SOMA", "Surface"):
             button = QPushButton(

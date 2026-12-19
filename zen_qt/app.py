@@ -144,59 +144,71 @@ class WorkbenchWindow(QMainWindow):
         return bar
 
     def _build_nav(self):
+        from PySide6.QtCore import QSize
+        from .icons import nav_icon
+
         nav = QFrame()
         nav.setObjectName("navbar")
-        nav.setFixedWidth(196)
-        lay = vbox(nav, spacing=3, margins=(10, 12, 10, 12))
-        lay.addWidget(label("工作区", role="muted"))
+        nav.setFixedWidth(72)
+        self.nav_rail = nav
+        lay = vbox(nav, spacing=4, margins=(6, 8, 6, 8))
         self.nav_buttons = {}
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
-        entries = (
-            ("sequence", "运行中心"), ("recipes", "配方管理"),
-            ("device", "设备与手动操作"), ("records", "结果与追溯"),
-            ("settings", "系统设置"),
+        top_entries = (
+            ("sequence", "测量", "运行中心 · 测量与自动任务"),
+            ("recipes", "配方", "配方管理 · 工艺步骤与参数"),
+            ("device", "设备", "设备与手动操作 · 连接、预检与调试"),
+            ("records", "记录", "结果与追溯 · 历史任务归档"),
         )
-        for key, text in entries:
-            button = self._nav_button(key, text)
+        for key, text, tip in top_entries:
+            button = self._nav_button(key, text, tip, nav_icon(key, 22), QSize(22, 22))
+            lay.addWidget(button, 0, Qt.AlignHCenter)
+            self.nav_buttons[key] = button
+
+        for key, text in (("hardware", "硬件通讯测试"), ("tilt", "独立测角测试"), ("marks", "单点采图测试")):
+            button = self._nav_button(key, text, text)
             lay.addWidget(button)
             self.nav_buttons[key] = button
 
-        for key, text in (("hardware", "硬件通讯测试"),("tilt","独立测角测试"),("marks","单点采图测试")):
-            button = self._nav_button(key, text)
-            lay.addWidget(button)
-            self.nav_buttons[key] = button
         lay.addStretch(1)
-        # The fields themselves live in the run centre's task card, next to
-        # the start button; the sidebar only echoes them on every page.
+        settings_btn = self._nav_button(
+            "settings", "设置", "系统设置 · 语言、目录与软件信息", nav_icon("settings", 22), QSize(22, 22)
+        )
+        lay.addWidget(settings_btn, 0, Qt.AlignHCenter)
+        self.nav_buttons["settings"] = settings_btn
+
+        # The fields themselves live in the run centre's task panel, next to
+        # the start button; session_summary stays synced for quick inspection.
         self.sample_edit = QLineEdit(str(self.session.get("sample", "")))
         self.sample_edit.setPlaceholderText("必填，如 W-0412 · Lot A7")
         self.operator_edit = QLineEdit(str(self.session.get("operator", "")))
         self.operator_edit.setPlaceholderText("必填")
-        self.session_summary = QPushButton()
+        self.session_summary = QPushButton(self)
         self.session_summary.setObjectName("flat")
-        self.session_summary.setStyleSheet("text-align:left;")
         self.session_summary.setToolTip(
             f"点击到运行中心填写样品 / 操作员。\n本次会话目录：{self.data_root}"
         )
         self.session_summary.clicked.connect(self.edit_session)
-        lay.addWidget(self.session_summary)
+        self.session_summary.hide()
         for edit in (self.sample_edit, self.operator_edit):
             edit.editingFinished.connect(self._save_session)
             edit.textChanged.connect(self._refresh_session_summary)
         self._refresh_session_summary()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setFixedWidth(212)
-        scroll.setWidget(nav)
-        return scroll
+        return nav
 
-    def _nav_button(self, key, text):
+    def _nav_button(self, key, text, tooltip="", icon=None, icon_size=None):
         button = QToolButton()
         button.setObjectName("nav")
         button.setText(text)
+        button.setToolTip(tooltip or text)
         button.setCheckable(True)
+        if icon is not None:
+            button.setIcon(icon)
+            if icon_size is not None:
+                button.setIconSize(icon_size)
+            button.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            button.setFixedSize(60, 52)
         button.clicked.connect(lambda _=False, k=key: self.navigate(k))
         self.nav_group.addButton(button)
         return button
@@ -220,6 +232,8 @@ class WorkbenchWindow(QMainWindow):
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QFrame.NoFrame)
+            if key == "sequence":
+                scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             scroll.setWidget(page)
             self.page_containers[key] = scroll
             self.stack.addWidget(scroll)

@@ -226,6 +226,64 @@ class ProgramUiTests(unittest.TestCase):
         self.assertIsNone(self.c.mip_preview.mip_path)
         self.assertFalse(self.c.mip_preview.isVisible())
 
+    def test_space_optimization_layout_targets_and_persistence(self):
+        import numpy as np, tifffile
+
+        self.w.resize(1366, 768)
+        self.w.show()
+        _app().processEvents()
+        # 1. Slim primary navigation rail (68-76px) with short labels & full tooltips
+        self.assertTrue(68 <= self.w.nav_rail.width() <= 76, self.w.nav_rail.width())
+        expected_nav = {
+            "sequence": "测量",
+            "recipes": "配方",
+            "device": "设备",
+            "records": "记录",
+            "settings": "设置",
+        }
+        for key, label_text in expected_nav.items():
+            btn = self.w.nav_buttons[key]
+            self.assertEqual(btn.text(), label_text)
+            self.assertFalse(btn.icon().isNull())
+            self.assertTrue(len(btn.toolTip()) > len(label_text))
+        # 2. Task panel default width (240-260px), collapsible to 24-32px rail, no horizontal scrollbars
+        self.assertTrue(240 <= self.c.task_scroll.width() <= 260, self.c.task_scroll.width())
+        self.assertEqual(self.w.page_containers["sequence"].horizontalScrollBar().maximum(), 0)
+        self.assertEqual(self.c.task_scroll.horizontalScrollBar().maximum(), 0)
+        self.assertTrue(self.w.dock.collapsed)
+        # 3. Center viewport >= 950px, image viewport height >= 400px, wide mode width >= 1200px
+        self.assertGreaterEqual(self.c.center_panel.width(), 950)
+        mip_path = Path(self.tmp.name) / "layout_mip.tif"
+        tifffile.imwrite(mip_path, np.zeros((120, 160), dtype=np.uint16))
+        self.c.on_workflow_event("zstack_mip", [dict(mip_path=str(mip_path), planes=5, z_um=100.0)], None)
+        _app().processEvents()
+        self.assertGreaterEqual(self.c.mip_preview.view.height(), 400)
+        self.c.set_task_collapsed(True)
+        _app().processEvents()
+        self.assertTrue(24 <= self.c.task_rail.width() <= 32, self.c.task_rail.width())
+        self.assertTrue(self.c.task_rail.isVisible())
+        self.assertFalse(self.c.task_scroll.isVisible())
+        self.c.set_task_collapsed(False)
+        _app().processEvents()
+        self.c.mip_preview.wide.click()
+        _app().processEvents()
+        self.assertGreaterEqual(self.c.mip_preview.view.width(), 1200)
+        self.assertFalse(self.c.stop_button.isHidden())
+        self.c.mip_preview.wide.click()
+        # 4. Persistence of collapsed state and custom width across restarts
+        self.c._task_width = 256
+        self.c.set_task_collapsed(True)
+        w2 = WorkbenchWindow(Path(self.tmp.name) / "data")
+        w2.z_timer.stop()
+        try:
+            c2 = w2.pages["sequence"]
+            self.assertEqual(c2._task_width, 256)
+            self.assertTrue(c2._task_collapsed)
+        finally:
+            w2.pages["recipes"]._dirty = False
+            w2.close()
+
+
 
 
 class ResultsPanelTests(unittest.TestCase):
