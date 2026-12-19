@@ -547,7 +547,7 @@ class RunCenter(QWidget):
         self.current_action = label("当前动作：等待开始", wrap=True)
         center.add(self.current_action)
         split.addWidget(center)
-        right = Card("完整执行计划")
+        right = Card("任务概览")
         self.stop_button = QPushButton("停止后续步骤", clicked=app.stop)
         self.stop_button.setToolTip(
             "软件停止：不再下发后续步骤，当前设备动作会执行完。不是硬件急停。"
@@ -560,27 +560,28 @@ class RunCenter(QWidget):
         self.steps.setMinimumWidth(260)
         self.steps.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.steps.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        right.add(self.steps)
+        from .results_panel import ResultsPanel
+        self.overview = ResultsPanel()
+        self.side_tabs = QTabWidget()
+        self.side_tabs.addTab(self.overview, "测量结果")
+        self.side_tabs.addTab(self.steps, "执行计划")
+        right.add(self.side_tabs)
         self.result_label = label(self.IDLE_RESULT, wrap=True)
         right.add(self.result_label)
         split.addWidget(right)
         split.setSizes([290, 540, 380])
         self.plan_card = right
-        self.plan_toggle = QPushButton("执行计划")
+        self.plan_toggle = QPushButton("任务概览")
         self.plan_toggle.setCheckable(True);self.plan_toggle.setChecked(True)
         self.plan_toggle.toggled.connect(right.setVisible)
         head.addWidget(self.plan_toggle)
-        self.tabs.currentChanged.connect(self.result_tab_layout)
+
 
         app.sample_edit.textChanged.connect(
             lambda _: self.invalidate(clear_confirmations="path")
         )
         app.operator_edit.textChanged.connect(self.invalidate)
         self.reset_result()
-
-    def result_tab_layout(self, *_):
-        # Give the height table enough width for all measured Z/difference columns.
-        self.plan_toggle.setChecked(self.tabs.currentWidget() is not self.heights)
 
     IDLE_RESULT = "任务：未开始\n对位分析：待 SOMA"
     VERDICT_COLORS = {
@@ -636,6 +637,7 @@ class RunCenter(QWidget):
 
     def reset_result(self, note=""):
         """Forget the previous run on screen; archived records are untouched."""
+        self.overview.update_report(self._body, {})
         self.failed_stack.update_report({})
         self.mip_preview.clear()
         self.result_label.setText(self.IDLE_RESULT)
@@ -736,6 +738,7 @@ class RunCenter(QWidget):
             self.marks.clear()
             self.heights.clear()
             self.version_label.setText("请选择配方")
+        self.overview.update_report(self._body, {})
         has_heights=bool(self._body and any(n["kind"]=="measure_heights" for _,n in flatten(self._body["program_steps"])))
         if has_heights:self.tabs.setCurrentWidget(self.heights)
         elif self.tabs.currentWidget() is self.heights:self.tabs.setCurrentWidget(self.measure)
@@ -1214,6 +1217,7 @@ class RunCenter(QWidget):
             self.current_action.setText("当前动作：" + data[2])
         elif kind == "program_progress":
             report = data[0]
+            self.overview.update_report(self._body, report)
             self.heights.update_report(report)
             self.failed_stack.update_report(report)
             if report.get("height_scans") and report.get("steps") and report["steps"][-1]["kind"] == "measure_heights":

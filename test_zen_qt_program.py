@@ -197,3 +197,24 @@ class ProgramUiTests(unittest.TestCase):
         self.assertFalse(self.c.mip_preview.isVisible())
 
 
+
+class ResultsPanelTests(unittest.TestCase):
+    def test_point_scope_partial_and_stats(self):
+        _app()
+        from zen_qt.pages.results_panel import ResultsPanel
+        p=ResultsPanel()
+        h=make_step('measure_heights',surface_count=2)
+        sid=h['step_id']
+        body={'program_steps':[h],'result_display':{sid+':Z1_um':{'visible':False},sid+':Z2_um':{'name':'C 面','digits':1}}}
+        r={'steps':[dict(step_id=sid,path=sid,title='测高',kind='measure_heights',state='running')],'height_scans':{sid:{'rows':[dict(point_no=4,status='complete',Z2_um=24.32),dict(point_no=1,status='running')]}}}
+        p.update_report(body,r)
+        self.assertEqual(p.table.item(1,0).text(),'C 面')
+        self.assertEqual(p.table.item(1,1).text(),'—')
+        p.scope.setCurrentIndex(1)
+        self.assertEqual(p.table.item(1,1).text(),'24.3')
+        p.scope.setCurrentIndex(0)
+        p.stat.setCurrentIndex(1)
+        self.assertEqual(p.table.item(1,1).text(),'24.3')
+        p.update_report(body,{})
+        self.assertEqual(p.table.item(1,1).text(),'—')
+        self.assertEqual(p.stat.currentIndex(),0)
