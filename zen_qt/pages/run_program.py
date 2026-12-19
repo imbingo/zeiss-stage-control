@@ -359,6 +359,12 @@ class RunCenter(QWidget):
         orow.addWidget(self.output, 1)
         orow.addWidget(QPushButton("…", clicked=self.choose_output, toolTip="选择图像输出目录"))
         task.add(output_row)
+        self.include_mip = QCheckBox("本次同时输出 MIP 与融合图")
+        self.include_mip.setChecked(True)
+        self.include_mip.setToolTip("关闭后仍保存逐层图像；测高步骤继续计算高度图。独立堆栈仅保存原始层。")
+        self.include_mip.toggled.connect(self.invalidate)
+        self.include_mip.hide()
+        task.add(self.include_mip)
         ll.addWidget(task)
         check = Card("执行前检查")
         self.path_confirm = QCheckBox("已核对装夹、运动路径及允许 Z 范围")
@@ -644,6 +650,10 @@ class RunCenter(QWidget):
             self.heights.clear()
             self.version_label.setText("请选择配方")
         self.overview.update_report(self._body, {})
+        nodes = [n for _, n in flatten(self._body["program_steps"])] if self._body else []
+        self.include_mip.setVisible(any(n["kind"] == "zstack" or
+            n.get("params", {}).get("scan_mode") == "zstack" for n in nodes))
+        self.include_mip.setChecked(True)
         has_heights=bool(self._body and any(n["kind"]=="measure_heights" for _,n in flatten(self._body["program_steps"])))
         if has_heights:self.tabs.setCurrentWidget(self.heights)
         elif self.tabs.currentWidget() is self.heights:self.tabs.setCurrentWidget(self.measure)
@@ -677,6 +687,13 @@ class RunCenter(QWidget):
                "仅测试选中步骤/起点" if self._scope else "完整流程")
             + "\n设备绝对坐标 · XY/Z µm · Rx/Ry µrad"
         )
+        if any(
+            n["kind"] in ("autofocus", "measure_angle", "measure_heights")
+            and n["params"].get("scan_mode", "af") == "af"
+            and n["params"].get("af_photo")
+            for _, n in flatten(display["program_steps"])
+        ):
+            self.summary.setText(self.summary.text() + "\n含 AF 后共聚焦单帧采集")
         self.measure.configure(display)
 
     def clear_scope(self):
@@ -808,6 +825,7 @@ class RunCenter(QWidget):
                 "scope": self._scope,
                 "from_here": self._from_here,
                 "height_preview": self._height_preview,
+                "include_mip": self.include_mip.isChecked(),
                 "sample": self.app.sample_edit.text(),
                 "operator": self.app.operator_edit.text(),
                 "output": self.output.text(),
@@ -1084,6 +1102,7 @@ class RunCenter(QWidget):
                 p,
                 str(Path(self.output.text()).expanduser()),
                 session={
+                    "include_mip": self.include_mip.isChecked(),
                     "sample": self.app.sample_edit.text(),
                     "operator": self.app.operator_edit.text(),
                 },
@@ -1118,7 +1137,7 @@ class RunCenter(QWidget):
             self.marks.accept(data[0])
             if not self._manual_tab:
                 self.tabs.setCurrentIndex(1)
-        elif kind == "zstack_mip":
+        elif kind in ("zstack_mip", "af_photo"):
             self.tabs.setTabVisible(self.image_tab, True)
             self.mip_preview.show()
             if not self._manual_tab:
@@ -1271,6 +1290,7 @@ class RunCenter(QWidget):
             control.setToolTip(
                 "设备任务执行中，当前运行已冻结；结束后可切换。" if busy else ""
             )
+        self.include_mip.setEnabled(not busy)
         self.check_button.setEnabled(True)
         self.path_confirm.setEnabled(True)
         self.load_confirm.setEnabled(True)

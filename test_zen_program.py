@@ -106,6 +106,23 @@ class ProgramTests(unittest.TestCase):
         self.assertFalse(list(folder.parent.glob(".pending-*")))
         self.assertFalse((folder.parent / "SIM_SOMA_2").exists())
 
+    def test_af_photo_defaults_off_and_marks_are_separate(self):
+        step = make_step("autofocus", center_um=100, half_um=5)
+        self.assertFalse(step["params"].pop("af_photo"))
+        photo = make_step("autofocus", center_um=100, half_um=5, af_photo=True)
+        r = self.execute(body([make_step("load_experiment", experiment="Demo AF"), step, photo]))
+        self.assertEqual(r["state"], "complete", r.get("error"))
+        self.assertEqual(self.d.capture_kinds, ["confocal"])
+        self.assertEqual(len(r["af_photos"]), 1)
+        self.assertEqual(r["images"], [])
+
+    def test_af_failure_cannot_trigger_frame(self):
+        self.d.mark_fault = "af_timeout"
+        r = self.execute(body([make_step("load_experiment", experiment="mark"),
+                               make_step("autofocus", center_um=100, af_photo=True)]))
+        self.assertEqual(r["state"], "failed")
+        self.assertEqual(self.d.capture_count, 0)
+
     def test_no_xy_capture_is_independent_of_angle_and_af(self):
         self.d.xy_enabled = False
         steps = [

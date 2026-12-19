@@ -67,6 +67,7 @@ class RunImages(QWidget):
             ("融合图", "overlay"),
             ("MIP 灰度", "mip"),
             ("高度图", "height"),
+            ("AF 单帧", "photo"),
         ]:
             self.mode_combo.addItem(name, key)
         self.mode_combo.currentIndexChanged.connect(self.render_image)
@@ -107,13 +108,13 @@ class RunImages(QWidget):
         self.follow.setChecked(False)
         self.selector.setCurrentIndex(index)
         self.view.zoom = 1
-        self.render_image()
+        self.display_frame()
 
     def sync_latest(self, enabled):
         if enabled and self.frames:
             self.follow.setText("跟随最新")
             self.selector.setCurrentIndex(len(self.frames) - 1)
-            self.render_image()
+            self.display_frame()
 
     def update_mip(self, data):
         self.frames.append(dict(data))
@@ -123,12 +124,20 @@ class RunImages(QWidget):
             or f"采集 {len(self.frames)}"
         )
         if self.follow.isChecked():
-            if len(self.frames) == 1 and not data.get("overlay_path"):
-                self.mode_combo.setCurrentIndex(1)
-                return
             self.sync_latest(True)
         else:
             self.follow.setText("跟随最新 · 有更新")
+
+    def display_frame(self):
+        data = self.frames[self.selector.currentIndex()]
+        paths = ("overlay_path", "mip_path", "height_map_path", "photo_path")
+        available = [i for i, key in enumerate(paths) if data.get(key)]
+        for i in range(len(paths)):
+            self.mode_combo.model().item(i).setEnabled(i in available)
+        if available and self.mode_combo.currentIndex() not in available:
+            self.mode_combo.setCurrentIndex(available[0])
+        else:
+            self.render_image()
 
     def render_image(self, *_):
         idx = self.selector.currentIndex()
@@ -167,7 +176,9 @@ class RunImages(QWidget):
                 import tifffile
                 from .stack_data import grayscale_pixmap
 
-                arr = tifffile.imread(self.mip_path)
+                arr = tifffile.imread(
+                    data["photo_path"] if mode == "photo" else self.mip_path
+                )
                 pix = grayscale_pixmap(arr, arr.shape[1], arr.shape[0])
                 if arr.min() == arr.max():
                     note = f" · 灰度恒定 {arr.flat[0]}，无对比度"
@@ -180,7 +191,11 @@ class RunImages(QWidget):
                 self.view.fit()
             z = data.get("z_um")
             self.info.setText(
-                f"{data.get('planes','—')} 层"
+                (
+                    "AF 后共聚焦单帧"
+                    if mode == "photo"
+                    else f"{data.get('planes','—')} 层"
+                )
                 + (f" · Z {z:.3f} µm" if z is not None else "")
                 + note
             )

@@ -380,6 +380,10 @@ class RecipesPage(RecipeTools, VersionPage):
             self.form.addRow("步骤编号", label(n["step_id"], role="muted"))
             self._entry("步骤名称", n, "label")
             for key, title, typ, default in CATALOG[kind][2]:
+                if key in ("af_photo", "af_photo_timeout_s") and p.get("scan_mode") == "zstack":
+                    continue
+                if key == "af_photo_timeout_s" and not p.get("af_photo"):
+                    continue
                 if kind in ("measure_angle", "measure_heights") and p.get("scan_mode", "af") != "zstack" and key in ("interval_um", "roi_area_px", "zstack_xy_registration"):
                     continue
                 if kind == "measure_heights" and (
@@ -426,7 +430,7 @@ class RecipesPage(RecipeTools, VersionPage):
                     c.setChecked(bool(p.get(key, default)))
                     c.setEnabled(not self._read_only())
                     c.toggled.connect(lambda v, k=key: self._set(p, k, v))
-                    if key == "predict_plane":
+                    if key in ("predict_plane", "af_photo"):
                         c.toggled.connect(lambda _: self.queue_params_refresh())
                     self.form.addRow(c)
                 elif typ == "capture":

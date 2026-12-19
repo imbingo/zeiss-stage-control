@@ -25,7 +25,8 @@ class ProcessRejected(ValueError):
 
 
 class ProgramDevice:
-    def __init__(self, workflow, common, command_log, persist=lambda: None, *, on_stack_fit_failure=lambda _: None):
+    def __init__(self, workflow, common, command_log, persist=lambda: None, *, include_mip=True, on_stack_fit_failure=lambda _: None):
+        self.include_mip = include_mip
         self.w = workflow
         self.d = workflow.device
         self.c = common
@@ -158,7 +159,7 @@ class ProgramDevice:
             "load_and_clone_experiment", {"name": name}, load, settings=True
         )
 
-    def autofocus(self, name, center, half, timeout):
+    def autofocus(self, name, center, half, timeout, *, photo=None):
         before = self.position()
         requested_center = center
         center = before[1] * 1e6 if center is None else center
@@ -206,6 +207,8 @@ class ProgramDevice:
             or abs(actual - value) > self.c["z_tolerance_um"] * 1e-6
         ):
             raise ValueError("AF 结果越界或与 Z 不一致")
+        if photo is not None:
+            photo(name, (before[0], actual))
         return actual * 1e6
 
     def zstack_gaussian(
@@ -297,7 +300,7 @@ class ProgramDevice:
                 {"index": idx, "z_m": frame.xyz_m[2], "path": f"z_{idx:04d}.tif"}
             )
         pixels_zyx = np.stack(arrays)
-        mip = compute_mip(pixels_zyx)
+        mip = compute_mip(pixels_zyx) if self.include_mip else None
         z_um_arr = np.asarray(z_list, dtype=np.float64)
         scale_um = (geometry.scale_x_m * 1e6, geometry.scale_y_m * 1e6)
         stack_validation_error = None
@@ -309,7 +312,8 @@ class ProgramDevice:
             "axes": "ZYX",
             "planes": planes_meta,
             "complete": stack_validation_error is None,
-            "mip_file": "mip.tif",
+            "include_mip": self.include_mip,
+            **({"mip_file": "mip.tif"} if self.include_mip else {}),
         }
         if stack_validation_error is not None:
             stack_meta["stack_validation_error"] = stack_validation_error
@@ -339,7 +343,7 @@ class ProgramDevice:
         summary = None
         mip_info = None
         overlay_png = None
-        if fit_error is None:
+        if fit_error is None and self.include_mip:
             from zen_stack_data import render_height_view_png
 
             overlay_png = render_height_view_png(
@@ -372,13 +376,12 @@ class ProgramDevice:
                     z_source=z_source,
                     complete=stack_meta["complete"],
                 )
-            mip_info = save_mip_tiff(
-                folder / "mip.tif",
-                mip,
-                scale_x_um=scale_um[0],
-                scale_y_um=scale_um[1],
-            )
             if fit_error is not None:
+                if self.include_mip:
+                    mip_info = save_mip_tiff(
+                        folder / "mip.tif", mip,
+                        scale_x_um=scale_um[0], scale_y_um=scale_um[1],
+                    )
                 write_json(folder / "stack.json", {
                     **stack_meta,
                     "mip_stats": mip_info,
@@ -392,7 +395,9 @@ class ProgramDevice:
                 z_um=z_um_arr,
                 mip=mip,
                 overlay_png=overlay_png,
+                include_mip=self.include_mip,
             )
+            mip_info = summary.get("mip_stats")
             write_json(
                 folder / "stack.json",
                 {
@@ -413,7 +418,7 @@ class ProgramDevice:
                     },
                 },
             )
-        if folders and mip_info is not None:
+        if folders and (mip_info is not None or fit_error is None):
             self.w.events.put(
                 (
                     "zstack_mip",
@@ -421,8 +426,8 @@ class ProgramDevice:
                         "experiment": name,
                         "output_name": output_name,
                         "view_label": view_label,
-                        "mip_path": str(folders[0] / "mip.tif"),
-                        "overlay_path": None if fit_error is not None else str(folders[0] / "height_mip_overlay.png"),
+                        "mip_path": str(folders[0] / "mip.tif") if self.include_mip else None,
+                        "overlay_path": None if fit_error is not None or not self.include_mip else str(folders[0] / "height_mip_overlay.png"),
                         "height_map_path": None if fit_error is not None else str(folders[0] / "roi_height_map_um.npy"),
                         "roi_side_px": 1 if fit_error is not None else int(fit_result["roi_side_px"]),
                         "scale_um": [float(scale_um[0]), float(scale_um[1])],
@@ -449,6 +454,7 @@ class ProgramDevice:
 
 
 def execute_program(w, plan, output, session, preflight):
+    include_mip = session.get("include_mip", True) is not False
     parent = None
     device = None
     active = None
@@ -464,6 +470,8 @@ def execute_program(w, plan, output, session, preflight):
         "steps": [],
         "images": [],
         "captures": [],
+        "af_photos": [],
+        "include_mip": include_mip,
         "measurements": [],
         "experiment_fingerprints": {},
         "disposition": "PENDING",
@@ -522,6 +530,48 @@ def execute_program(w, plan, output, session, preflight):
         report["experiment_fingerprints"][name] = digest
         experiment = name
         return digest
+
+    def af_photo(params, step_path, point_no=None, surface=None):
+        if not params.get("af_photo"):
+            return None
+
+        def capture(name, position):
+            timeout = float(params["af_photo_timeout_s"])
+            number = len(report["af_photos"]) + 1
+            tag = f"AF_{number:05d}"
+            device.same(position)
+            frame = device.action(
+                "capture_frame",
+                {"kind": "confocal", "purpose": "af_photo", "step": step_path,
+                 "point": point_no, "surface": surface, "timeout_s": timeout},
+                lambda: w.device.capture_frame(
+                    timeout, w._stop, f"{parent.path.name}_{tag}", kind="confocal"
+                ),
+            )
+            device.same(position)
+            if frame.capture_kind != "confocal" or frame.array().ndim != 2:
+                raise ValueError("AF 后未获得共聚焦单通道图像")
+            if not abs(frame.xyz_m[2] - position[1]) <= plan.common["z_tolerance_um"] * 1e-6:
+                raise ValueError("AF 后图像焦面不匹配")
+            if w.xy_enabled and (not frame.xy_verified or not hypot(
+                frame.xyz_m[0] - position[0][0], frame.xyz_m[1] - position[0][1]
+            ) <= plan.common["xy_tolerance_um"] * 1e-6):
+                raise ValueError("AF 后图像 XY 不匹配")
+            folder = image_root / "AF"
+            folder.mkdir(exist_ok=True)
+            file = folder / f"{tag}.tif"
+            label = " · ".join(filter(None, [
+                f"P{point_no:02d}" if point_no else "", f"Z{surface}" if surface else "",
+                "AF 单帧", step_path,
+            ]))
+            item = dict(path=str(file), step_path=step_path, point_no=point_no,
+                        surface=surface, experiment=name, z_um=position[1]*1e6,
+                        simulated=w.simulated, run_id=parent.path.name, at=utc_now())
+            write_tiff(file, frame, item)
+            write_json(file.with_suffix(".json"), {**frame.metadata(), **item})
+            report["af_photos"].append(item)
+            w.events.put(("af_photo", dict(item, view_label=label, photo_path=str(file))))
+        return capture
 
     def run(nodes, point=None, context=""):
         nonlocal active, issued, result
@@ -600,13 +650,14 @@ def execute_program(w, plan, output, session, preflight):
                         ),
                         float(p["half_um"]),
                         float(p["timeout_s"]),
+                        photo=af_photo(p, path),
                     )
                 }
             elif kind == "measure_heights":
                 from zen_heights import execute_heights
                 issued = True
                 out = execute_heights(w, device, p, plan.common, path, report, parent.path,
-                                      image_root, fingerprint, event)
+                                      image_root, fingerprint, event, af_photo)
             elif kind == "measure_angle":
                 fingerprint(p["experiment"])
                 rows = []
@@ -695,7 +746,7 @@ def execute_program(w, plan, output, session, preflight):
                         stack_info = {
                             "stack_directory": str(out_folder),
                             "record_stack_directory": str(rec_folder),
-                            "mip_path": str(out_folder / "mip.tif"),
+                            **({"mip_path": str(out_folder / "mip.tif")} if include_mip else {}),
                             "interval_um": interval_um,
                             "roi_area_px": fit_res["roi_area_px"],
                             "roi_side_px": fit_res["roi_side_px"],
@@ -710,7 +761,7 @@ def execute_program(w, plan, output, session, preflight):
                                 "step_id": sid,
                                 "point_index": index,
                                 "path": str(out_folder),
-                                "mip_path": str(out_folder / "mip.tif"),
+                                **({"mip_path": str(out_folder / "mip.tif")} if include_mip else {}),
                                 "planes": fit_res["image_shape"][0],
                                 "roi_area_px": fit_res["roi_area_px"],
                                 "valid_roi_count": fit_res["valid_roi_count"],
@@ -719,7 +770,7 @@ def execute_program(w, plan, output, session, preflight):
                             }
                         )
                     else:
-                        z_um = device.autofocus(experiment, z, half, timeout)
+                        z_um = device.autofocus(experiment, z, half, timeout, photo=af_photo(p, path, index))
                         af_elapsed = monotonic()-started_af
                         xy, actual = device.position()
                     row = PointRecord(
@@ -915,7 +966,7 @@ def execute_program(w, plan, output, session, preflight):
                     ):
                         raise ValueError("Z-stack 图像 XY 不一致")
                     geometry = frame
-                    if arr.ndim == 2:
+                    if include_mip and arr.ndim == 2:
                         arrays.append(arr)
                     file = folder / f"z_{index:04d}.tif"
                     write_tiff(
@@ -938,7 +989,7 @@ def execute_program(w, plan, output, session, preflight):
                 )
                 stack_json = {"axes": "ZYX", "planes": metadata, "complete": True}
                 mip_path = None
-                if len(arrays) == len(frames):
+                if include_mip and len(arrays) == len(frames):
                     mip_info = save_mip_tiff(
                         folder / "mip.tif",
                         compute_mip(np.stack(arrays)),
@@ -1031,7 +1082,7 @@ def execute_program(w, plan, output, session, preflight):
             device = None
         else:
             device = ProgramDevice(
-                w, plan.common, commands, persist,
+                w, plan.common, commands, persist, include_mip=include_mip,
                 on_stack_fit_failure=lambda item: report.setdefault("stack_fit_failures", []).append(item),
             )
             xy, z = device.position()
