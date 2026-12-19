@@ -37,7 +37,8 @@ class ProgramUiTests(unittest.TestCase):
     def test_actual_window_is_frameless_and_brand_is_lsm(self):
         self.assertTrue(self.w.windowFlags() & Qt.FramelessWindowHint)
         self.assertIn("LSM测量工作站", self.w.windowTitle())
-        self.assertEqual(self.c.tabs.count(), 3)
+        self.assertEqual(self.c.tabs.count(), 4)
+        self.assertFalse(self.c.tabs.isTabVisible(self.c.image_tab))
         self.assertTrue(
             self.w.chrome.edges(
                 __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(1, 1)
@@ -192,7 +193,28 @@ class ProgramUiTests(unittest.TestCase):
         self.assertEqual(self.c.mip_preview.mip_path, str(mip_path))
         self.assertFalse(self.c.mip_preview.thumb.pixmap().isNull())
         self.assertIn("102.345", self.c.mip_preview.info.text())
+        viewer = self.c.mip_preview
+        viewer.wide.click()
+        self.assertTrue(viewer.wide.isChecked())
+        self.assertFalse(self.c.stop_button.isHidden())
+        viewer.wide.click()
+        viewer.review(0)
+        self.c.on_workflow_event("zstack_mip", [dict(mip_path=str(mip_path),
+            view_label="P02 · Z2", z_um=333.0)], None)
+        self.assertEqual(viewer.selector.currentIndex(), 0)
+        self.assertIn("102.345", viewer.info.text())
+        viewer.follow.setChecked(True)
+        self.assertEqual(viewer.selector.currentText(), "P02 · Z2")
+        self.assertIn("333.000", viewer.info.text())
+        viewer.mode_combo.setCurrentIndex(2)
+        self.assertIsNone(viewer.thumb)
+        self.assertIn("不可用", viewer.info.text())
+        self.c._hold_tab(0)
+        self.c.tabs.setCurrentIndex(0)
+        self.c.on_workflow_event("zstack_mip", [dict(mip_path=str(mip_path))], None)
+        self.assertEqual(self.c.tabs.currentIndex(), 0)
         self.c.reset_result()
+        self.assertEqual(viewer.selector.count(), 0)
         self.assertIsNone(self.c.mip_preview.mip_path)
         self.assertFalse(self.c.mip_preview.isVisible())
 

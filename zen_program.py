@@ -223,6 +223,7 @@ class ProgramDevice:
         xy_registration=None,
         estimate_image_center=False,
         peak_quality=None,
+        view_label=None,
     ):
         import numpy as np
         from zen_stack_data import (
@@ -419,6 +420,7 @@ class ProgramDevice:
                     {
                         "experiment": name,
                         "output_name": output_name,
+                        "view_label": view_label,
                         "mip_path": str(folders[0] / "mip.tif"),
                         "overlay_path": None if fit_error is not None else str(folders[0] / "height_mip_overlay.png"),
                         "height_map_path": None if fit_error is not None else str(folders[0] / "roi_height_map_um.npy"),
@@ -670,6 +672,7 @@ def execute_program(w, plan, output, session, preflight):
                             use_stage_xy=registration is not None,
                             xy_registration=registration,
                             estimate_image_center=True,
+                            view_label=f"P{index:02d} · 测角 · {path}",
                         )
                         af_elapsed = monotonic() - started_af
                         xy, _ = device.position()
@@ -951,6 +954,7 @@ def execute_program(w, plan, output, session, preflight):
                             {
                                 "experiment": experiment,
                                 "output_name": str(p["output_name"]),
+                                "view_label": f"{p['output_name']} · {path}",
                                 "mip_path": mip_path,
                                 "planes": len(frames),
                                 "z_um": None,

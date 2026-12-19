@@ -320,6 +320,7 @@ def execute_heights(
                                 f"height_{run_id}_{key[:8]}_p{index+1:04d}_Z{face_index+1}",
                                 (rec_stack_dir, out_stack_dir),
                                 peak_quality=quality,
+                                view_label=f"P{index+1:02d} · Z{face_index+1} · {path}",
                             )
                         except PeakQualityError as error:
                             sample.update(error.roi_stats)

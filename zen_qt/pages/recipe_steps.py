@@ -666,7 +666,7 @@ class RecipesPage(RecipeTools, VersionPage):
         rows = p.get(key, [])
         angle = node["kind"] in ("measure_angle", "measure_heights")
         table = QTableWidget(len(rows), 4 if angle else 3)
-        table.setHorizontalHeaderLabels(["X · µm", "Y · µm", "固定模式预期 Z（可空）· µm"] + (["预扫描点"] if angle else []))
+        table.setHorizontalHeaderLabels(["X · µm", "Y · µm", "Z · µm"] + (["预扫描点"] if angle else []))
         if node["kind"] == "measure_heights":table.setColumnHidden(2,True)
         table.setMinimumHeight(180)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -698,7 +698,12 @@ class RecipesPage(RecipeTools, VersionPage):
             self.mark_dirty()
 
         table.itemChanged.connect(lambda *_: sync())
-        self.form.addRow(table)
+        from .path_preview import PathPreview
+        pair = QWidget()
+        layout = hbox(pair, margins=0)
+        layout.addWidget(table, 3)
+        layout.addWidget(PathPreview(table), 2)
+        self.form.addRow(pair)
         buttons = QWidget()
         bl = hbox(buttons, margins=0)
 

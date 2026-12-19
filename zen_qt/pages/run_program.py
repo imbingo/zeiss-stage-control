@@ -224,9 +224,19 @@ class MarkView(QWidget):
             self.labels[layer] = status
         layout.addWidget(body, 1)
         self.selector.currentIndexChanged.connect(self.show_pair)
+        self.follow = QCheckBox("跟随最新图像对")
+        self.follow.setChecked(True)
+        self.follow.toggled.connect(self.follow_pair)
+        self.selector.activated.connect(lambda _: self.follow.setChecked(False))
+        layout.addWidget(self.follow)
+
+    def follow_pair(self, enabled):
+        if enabled and self.frames:
+            self.selector.setCurrentIndex(self.selector.findData(self.latest_pair))
 
     def clear(self):
         self.frames = {}
+        self.follow.setChecked(True)
         self.selector.clear()
         self.show_pair()
 
@@ -235,7 +245,8 @@ class MarkView(QWidget):
         self.frames.setdefault(key, {})[data["layer"]] = data
         if self.selector.findData(key) < 0:
             self.selector.addItem(key, key)
-        self.selector.setCurrentIndex(self.selector.findData(key))
+        self.latest_pair = key
+        self.follow_pair(self.follow.isChecked())
         self.show_pair()
 
     def show_pair(self, *_):
@@ -281,152 +292,6 @@ class MarkView(QWidget):
             except (OSError, ValueError) as e:
                 self.pictures[layer].setText("预览不可用")
                 self.labels[layer].setText(str(e))
-
-
-class MipPreviewStrip(QWidget):
-    """Compact live MIP / height-map / overlay preview strip shown during/after Z-stack scans."""
-
-    def __init__(self):
-        super().__init__()
-        lay = hbox(self, margins=0)
-        self.thumb = QLabel()
-        self.thumb.setFixedSize(96, 64)
-        self.thumb.setAlignment(Qt.AlignCenter)
-        self.info = label("", wrap=True)
-        self.mode_combo = QComboBox()
-        self.mode_combo.addItem("高度+灰度融合图", "overlay")
-        self.mode_combo.addItem("MIP 灰度图", "mip")
-        self.mode_combo.addItem("高度伪彩图", "height")
-        self.mode_combo.currentIndexChanged.connect(self._render_current)
-        self.view_button = QPushButton("查看大图", clicked=self.open_dialog)
-        lay.addWidget(self.thumb)
-        lay.addWidget(self.info, 1)
-        lay.addWidget(self.mode_combo)
-        lay.addWidget(self.view_button)
-        self.mip_path = None
-        self._last_data = None
-        self._last_title = ""
-        self.clear()
-
-    def clear(self):
-        self.mip_path = None
-        self._last_data = None
-        self._last_title = ""
-        self.thumb.clear()
-        self.info.setText("")
-        self.setVisible(False)
-
-    def _pixmap_for_mode(self, mode, max_w, max_h):
-        data = self._last_data or {}
-        mip_path = data.get("mip_path")
-        overlay_path = data.get("overlay_path")
-        height_path = data.get("height_map_path")
-        if mode == "overlay" and overlay_path and Path(overlay_path).is_file():
-            pix = QPixmap(str(overlay_path))
-            if not pix.isNull():
-                return pix.scaled(max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        if mode == "height" and height_path and Path(height_path).is_file():
-            import numpy as np
-            from zen_stack_data import render_height_view_png
-
-            hmap = np.load(height_path, allow_pickle=False)
-            scale = data.get("scale_um") or (None, None)
-            png = render_height_view_png(
-                None,
-                hmap,
-                mode="height",
-                roi_side_px=data.get("roi_side_px", 1),
-                scale_x_um=scale[0],
-                scale_y_um=scale[1],
-            )
-            pix = QPixmap()
-            pix.loadFromData(png, "PNG")
-            if not pix.isNull():
-                return pix.scaled(max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        if mip_path and Path(mip_path).is_file():
-            import tifffile
-            from .stack_data import grayscale_pixmap
-
-            return grayscale_pixmap(tifffile.imread(mip_path), max_w, max_h)
-        return QPixmap()
-
-    def _render_current(self, *_):
-        if not self._last_data:
-            return
-        try:
-            mode = self.mode_combo.currentData() or "mip"
-            pix = self._pixmap_for_mode(mode, 96, 64)
-            if not pix.isNull():
-                self.thumb.setPixmap(pix)
-        except Exception:
-            pass
-
-    def update_mip(self, data):
-        path = data.get("mip_path")
-        if not path or not Path(path).is_file():
-            return
-        try:
-            self._last_data = dict(data)
-            self.mip_path = str(path)
-            stats = data.get("mip_stats") or {}
-            w = stats.get("width")
-            h = stats.get("height")
-            if not (w and h):
-                import tifffile
-
-                arr = tifffile.imread(path)
-                h, w = arr.shape[:2]
-            planes = data.get("planes")
-            z_um = data.get("z_um")
-            parts = [f"最新 Z-stack 预览 · {w}×{h} px"]
-            if planes:
-                parts.append(f"{planes} 层")
-            if z_um is not None:
-                parts.append(f"Z = {float(z_um):.3f} µm")
-            summary = " · ".join(parts)
-            self._last_title = summary
-            self.info.setText(summary)
-            self.thumb.setToolTip(self.mip_path)
-            self.info.setToolTip(self.mip_path)
-            self._render_current()
-            self.setVisible(True)
-        except Exception:
-            pass
-
-    def open_dialog(self):
-        if not self._last_data:
-            return
-        try:
-            from PySide6.QtWidgets import QDialog
-
-            dlg = QDialog(self)
-            dlg.setWindowTitle(self._last_title or "MIP / 高度融合图")
-            dlg.resize(760, 600)
-            lay = vbox(dlg)
-            head = hbox()
-            head.addWidget(QLabel("显示模式："))
-            combo = QComboBox()
-            combo.addItem("高度+灰度融合图", "overlay")
-            combo.addItem("MIP 灰度图", "mip")
-            combo.addItem("高度伪彩图", "height")
-            combo.setCurrentIndex(self.mode_combo.currentIndex())
-            head.addWidget(combo)
-            head.addWidget(label(self._last_title, wrap=True), 1)
-            lay.addLayout(head)
-            pic = QLabel()
-            pic.setAlignment(Qt.AlignCenter)
-            lay.addWidget(pic, 1)
-
-            def refresh(*_):
-                pix = self._pixmap_for_mode(combo.currentData() or "mip", 720, 480)
-                if not pix.isNull():
-                    pic.setPixmap(pix)
-
-            combo.currentIndexChanged.connect(refresh)
-            refresh()
-            dlg.exec()
-        except Exception:
-            pass
 
 
 class RunCenter(QWidget):
@@ -539,13 +404,40 @@ class RunCenter(QWidget):
         from .height_view import FailedStackButton, HeightView
         self.failed_stack = FailedStackButton()
         center.add(self.failed_stack)
-        self.mip_preview = MipPreviewStrip()
-        center.add(self.mip_preview)
+        from .run_images import ExportBar, RunImages
+        self.mip_preview = RunImages()
+        # Wide view shares the exact same browser, with stop controls still accessible.
+        self.image_page = QWidget()
+        normal = vbox(self.image_page, margins=0)
+        normal.addWidget(self.mip_preview)
+        wide = QWidget()
+        expanded = vbox(wide, margins=0)
+        lay.addWidget(wide, 1)
+        wide.hide()
+
+        def switch_view(on):
+            (expanded if on else normal).addWidget(self.mip_preview)
+            split.setHidden(on)
+            wide.setVisible(on)
+            self.plan_toggle.setDisabled(on)
+            self.mip_preview.show()
+            if on:
+                self._manual_tab = True
+
+        self.mip_preview.wide.toggled.connect(switch_view)
+        self.tabs.currentChanged.connect(
+            lambda _: self.mip_preview.wide.setChecked(False)
+        )
+        self.mip_preview.follow.toggled.connect(self._follow_changed)
         self.heights = HeightView()
         self.tabs.addTab(self.heights, "多面高度 · 数据")
-        center.add(self.tabs)
+        self.image_tab = self.tabs.addTab(self.image_page, "图像预览")
+        self.tabs.tabBarClicked.connect(self._hold_tab)
+        center._lay.addWidget(self.tabs, 1)
         self.current_action = label("当前动作：等待开始", wrap=True)
         center.add(self.current_action)
+        self.exports = ExportBar()
+        center.add(self.exports)
         split.addWidget(center)
         right = Card("任务概览")
         self.stop_button = QPushButton("停止后续步骤", clicked=app.stop)
@@ -554,7 +446,7 @@ class RunCenter(QWidget):
         )
         self.stop_button.setObjectName("danger")
         self.stop_button.setProperty("idle", True)
-        right.add(self.stop_button)
+        head.addWidget(self.stop_button)
         self.steps = QTreeWidget()
         self.steps.setHeaderLabels(["步骤 / 动作", "状态"])
         self.steps.setMinimumWidth(260)
@@ -569,10 +461,12 @@ class RunCenter(QWidget):
         self.result_label = label(self.IDLE_RESULT, wrap=True)
         right.add(self.result_label)
         split.addWidget(right)
-        split.setSizes([290, 540, 380])
+        split.setSizes([290, 680, 320])
+        split.setStretchFactor(1, 1)
+        right.hide()
         self.plan_card = right
         self.plan_toggle = QPushButton("任务概览")
-        self.plan_toggle.setCheckable(True);self.plan_toggle.setChecked(True)
+        self.plan_toggle.setCheckable(True);self.plan_toggle.setChecked(False)
         self.plan_toggle.toggled.connect(right.setVisible)
         head.addWidget(self.plan_toggle)
 
@@ -635,11 +529,22 @@ class RunCenter(QWidget):
         pending = [hint for ok, hint in zip(done, hints) if not ok]
         return strip, (pending[0] if pending else "条件已齐备，可以点击“启动任务”。")
 
+    def _hold_tab(self, index):
+        if index >= 0:
+            self._manual_tab = True
+
+    def _follow_changed(self, enabled):
+        self._manual_tab = not enabled
+
     def reset_result(self, note=""):
         """Forget the previous run on screen; archived records are untouched."""
         self.overview.update_report(self._body, {})
         self.failed_stack.update_report({})
+        self._manual_tab = False
+        self.mip_preview.wide.setChecked(False)
+        self.tabs.setTabVisible(self.image_tab, False)
         self.mip_preview.clear()
+        self.exports.reset()
         self.result_label.setText(self.IDLE_RESULT)
         self.current_action.setText("当前动作：等待开始")
         self.current_action.setToolTip("")
@@ -1205,13 +1110,19 @@ class RunCenter(QWidget):
     def on_workflow_event(self, kind, data, w):
         if kind == "measurement_begin":
             self.measure.begin(data[0])
-            self.tabs.setCurrentIndex(0)
+            if not self._manual_tab:
+                self.tabs.setCurrentIndex(0)
         elif kind == "measurement_point":
             self.measure.append(data[0])
         elif kind == "mark_image":
             self.marks.accept(data[0])
-            self.tabs.setCurrentIndex(1)
+            if not self._manual_tab:
+                self.tabs.setCurrentIndex(1)
         elif kind == "zstack_mip":
+            self.tabs.setTabVisible(self.image_tab, True)
+            self.mip_preview.show()
+            if not self._manual_tab:
+                self.tabs.setCurrentWidget(self.image_page)
             self.mip_preview.update_mip(data[0])
         elif kind == "state" and data[0] == "自动任务":
             self.current_action.setText("当前动作：" + data[2])
@@ -1220,7 +1131,7 @@ class RunCenter(QWidget):
             self.overview.update_report(self._body, report)
             self.heights.update_report(report)
             self.failed_stack.update_report(report)
-            if report.get("height_scans") and report.get("steps") and report["steps"][-1]["kind"] == "measure_heights":
+            if not self._manual_tab and not self.mip_preview.frames and report.get("height_scans") and report.get("steps") and report["steps"][-1]["kind"] == "measure_heights":
                 self.tabs.setCurrentWidget(self.heights)
             result = report.get("result")
             self.measure.set_results(report.get("angle_results"), fallback=result)
@@ -1237,6 +1148,8 @@ class RunCenter(QWidget):
                     item.setToolTip(1, step.get("error", ""))
                     self.steps.setCurrentItem(item)
             if report["state"] != "running":
+                if report["state"] != "complete":
+                    self.mip_preview.wide.setChecked(False)
                 rejected = report["disposition"] == "MEASUREMENT_REJECTED"
                 height_rejected = any(
                     scan.get("spec_verdict") == "out_of_spec"
@@ -1290,6 +1203,7 @@ class RunCenter(QWidget):
                 )
                 self.current_action.setText("记录已归档，可在“结果与追溯”查看。")
                 self.current_action.setToolTip(str(w.sequence_run_path))
+                self.exports.bind(report, w.sequence_run_path)
                 identity = report["recipe_identity"]
                 if (
                     report["state"] == "complete"

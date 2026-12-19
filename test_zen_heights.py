@@ -53,6 +53,14 @@ class HeightTests(unittest.TestCase):
         s = self.scan(r)
         self.assertTrue(s["data_complete"])
         self.assertTrue(s["return_complete"])
+        from zen_run_export import export_run
+        folder = export_run(r, self.w.sequence_run_path, "Surface") / "Scan_001"
+        self.assertEqual(len(list(folder.glob("*XYZ_mm.csv"))), 3)
+        with (folder / "Z3_XYZ_mm.csv").open() as stream:
+            values = list(csv.DictReader(stream))
+        self.assertEqual(len(values), 20)
+        self.assertAlmostEqual(float(values[1]["Z_mm"]), s["rows"][4]["Z3_um"] / 1000)
+        self.assertAlmostEqual(float(values[1]["X_mm"]), s["rows"][4]["X_um"] / 1000)
         self.assertEqual(self.d.af_attempts, 60)
         self.assertEqual([p["point_no"] for p in s["rows"][:4]], [1, 5, 16, 20])
         self.assertEqual(len(s["models"]), 3)
@@ -90,6 +98,10 @@ class HeightTests(unittest.TestCase):
         self.assertNotIn("Z3_um", row)
         self.assertNotIn("dZ32_um", row)
         self.assertFalse(s["xy_verified"])
+        from zen_run_export import export_run
+        folder = export_run(r, self.w.sequence_run_path, "Surface") / "Scan_001"
+        self.assertTrue((folder / "Heights_um.csv").exists())
+        self.assertFalse(list(folder.glob("*XYZ_mm.csv")))
         self.assertAlmostEqual(row["dZ21_um"], 60)
         self.assertFalse(s["models"])
 
