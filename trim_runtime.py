@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT_DIRS = ("Doc", "include", "libs", "Scripts", "Tools")
 LIB_DIRS = ("test", "idlelib", "ensurepip", "venv", "turtledemo", "lib2to3", "pydoc_data")
 SITE_PACKAGES = ("pip", "setuptools", "pkg_resources", "_distutils_hack", "grpc_tools", "pipx", "wheel")
-QT_KEEP_MODULES = {"QtCore", "QtGui", "QtWidgets"}
+QT_KEEP_MODULES = {"QtCore", "QtGui", "QtWidgets", "QtSvg"}
 QT_DIRS = ("translations", "qml", "metatypes", "resources", "include", "typesystems", "glue", "scripts", "support")
 QT_DLL_PREFIXES = ("Qt6Quick", "Qt6Qml", "Qt6Designer", "Qt6Help", "Qt6Sql", "Qt6Test", "Qt6Pdf",
                    "Qt6OpenGL", "Qt6Network", "Qt6Concurrent", "Qt6Xml", "Qt6DBus", "Qt6PrintSupport",

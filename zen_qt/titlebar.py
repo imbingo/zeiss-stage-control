@@ -131,7 +131,6 @@ def build_titlebar(window):
     window.stop_button.setToolTip(
         "软件停止（Esc）：不再下发后续步骤，当前设备动作会执行完。不是硬件急停。"
     )
-    window.stop_button.setShortcut("Esc")
     window.stop_button.clicked.connect(window.stop)
     layout.addWidget(window.stop_button)
     for text, tip, fn in [
