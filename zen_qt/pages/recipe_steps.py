@@ -380,6 +380,10 @@ class RecipesPage(RecipeTools, VersionPage):
             self.form.addRow("步骤编号", label(n["step_id"], role="muted"))
             self._entry("步骤名称", n, "label")
             for key, title, typ, default in CATALOG[kind][2]:
+                if key in ("af_photo", "af_photo_timeout_s") and p.get("scan_mode") == "zstack":
+                    continue
+                if key == "af_photo_timeout_s" and not p.get("af_photo"):
+                    continue
                 if kind in ("measure_angle", "measure_heights") and p.get("scan_mode", "af") != "zstack" and key in ("interval_um", "roi_area_px", "zstack_xy_registration"):
                     continue
                 if kind == "measure_heights" and (
@@ -426,7 +430,7 @@ class RecipesPage(RecipeTools, VersionPage):
                     c.setChecked(bool(p.get(key, default)))
                     c.setEnabled(not self._read_only())
                     c.toggled.connect(lambda v, k=key: self._set(p, k, v))
-                    if key == "predict_plane":
+                    if key in ("predict_plane", "af_photo"):
                         c.toggled.connect(lambda _: self.queue_params_refresh())
                     self.form.addRow(c)
                 elif typ == "capture":
@@ -666,7 +670,7 @@ class RecipesPage(RecipeTools, VersionPage):
         rows = p.get(key, [])
         angle = node["kind"] in ("measure_angle", "measure_heights")
         table = QTableWidget(len(rows), 4 if angle else 3)
-        table.setHorizontalHeaderLabels(["X · µm", "Y · µm", "固定模式预期 Z（可空）· µm"] + (["预扫描点"] if angle else []))
+        table.setHorizontalHeaderLabels(["X · µm", "Y · µm", "Z · µm"] + (["预扫描点"] if angle else []))
         if node["kind"] == "measure_heights":table.setColumnHidden(2,True)
         table.setMinimumHeight(180)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -698,7 +702,12 @@ class RecipesPage(RecipeTools, VersionPage):
             self.mark_dirty()
 
         table.itemChanged.connect(lambda *_: sync())
-        self.form.addRow(table)
+        from .path_preview import PathPreview
+        pair = QWidget()
+        layout = hbox(pair, margins=0)
+        layout.addWidget(table, 3)
+        layout.addWidget(PathPreview(table), 2)
+        self.form.addRow(pair)
         buttons = QWidget()
         bl = hbox(buttons, margins=0)
 

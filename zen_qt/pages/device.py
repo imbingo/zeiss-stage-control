@@ -13,17 +13,17 @@ from ..widgets import Card, CheckItem, Checklist, Pill, StepStrip, hbox, label, 
 
 def _page(widget, title, subtitle):
     """Standard page chrome: title row + step strip area."""
-    lay = vbox(widget, spacing=12, margins=(20, 16, 20, 12))
+    lay = vbox(widget, spacing=8, margins=(14, 10, 14, 10))
     head_row = QWidget()
-    head = hbox(head_row, spacing=12, margins=0)
+    head = hbox(head_row, spacing=10, margins=0)
     col = QWidget()
-    cl = vbox(col, spacing=2, margins=0)
+    cl = vbox(col, spacing=1, margins=0)
     t = label(title, role="title")
-    t.setStyleSheet("font-size:20px;font-weight:700")
+    t.setStyleSheet("font-size:17px;font-weight:700")
     cl.addWidget(t)
     cl.addWidget(label(subtitle, role="muted"))
     head.addWidget(col)
-    head.addSpacing(6)
+    head.addSpacing(4)
     head.addStretch(1)
     lay.addWidget(head_row)
     return lay, head
