@@ -34,7 +34,7 @@ class HeightTests(unittest.TestCase):
         self.w.start_program(
             validate_program(b),
             self.base / "images",
-            session={"sample": "H1", "operator": "E1"},
+            session={"sample": "H1", "operator": "E1", **kw},
             preflight=kw.get("preflight", {}),
             confirmed=True,
         )
@@ -53,6 +53,14 @@ class HeightTests(unittest.TestCase):
         s = self.scan(r)
         self.assertTrue(s["data_complete"])
         self.assertTrue(s["return_complete"])
+        from zen_run_export import export_run
+        folder = export_run(r, self.w.sequence_run_path, "Surface") / "Scan_001"
+        self.assertEqual(len(list(folder.glob("*XYZ_mm.csv"))), 3)
+        with (folder / "Z3_XYZ_mm.csv").open() as stream:
+            values = list(csv.DictReader(stream))
+        self.assertEqual(len(values), 20)
+        self.assertAlmostEqual(float(values[1]["Z_mm"]), s["rows"][4]["Z3_um"] / 1000)
+        self.assertAlmostEqual(float(values[1]["X_mm"]), s["rows"][4]["X_um"] / 1000)
         self.assertEqual(self.d.af_attempts, 60)
         self.assertEqual([p["point_no"] for p in s["rows"][:4]], [1, 5, 16, 20])
         self.assertEqual(len(s["models"]), 3)
@@ -90,6 +98,10 @@ class HeightTests(unittest.TestCase):
         self.assertNotIn("Z3_um", row)
         self.assertNotIn("dZ32_um", row)
         self.assertFalse(s["xy_verified"])
+        from zen_run_export import export_run
+        folder = export_run(r, self.w.sequence_run_path, "Surface") / "Scan_001"
+        self.assertTrue((folder / "Heights_um.csv").exists())
+        self.assertFalse(list(folder.glob("*XYZ_mm.csv")))
         self.assertAlmostEqual(row["dZ21_um"], 60)
         self.assertFalse(s["models"])
 
@@ -315,6 +327,39 @@ class HeightTests(unittest.TestCase):
         self.assertTrue(scan["data_complete"])
         self.assertFalse(scan["return_complete"])
         self.assertIn("累计", scan["error"])
+
+    def test_height_only_does_not_project_or_render_overlay(self):
+        step = height_step(2, current=True)
+        step["params"].update(scan_mode="zstack", half_um=3, interval_um=1., roi_area_px=100)
+        with patch("zen_stack_data.compute_mip", side_effect=AssertionError), patch(
+            "zen_stack_data.save_mip_tiff", side_effect=AssertionError
+        ), patch("zen_stack_data.render_height_view_png", side_effect=AssertionError):
+            r = self.execute(body([step]), include_mip=False)
+        self.assertEqual(r["state"], "complete", r.get("error"))
+        self.assertFalse(r["include_mip"])
+        for face in self.scan(r)["rows"][0]["faces"]:
+            self.assertNotIn("mip_path", face)
+            for key in ("stack_directory", "record_stack_directory"):
+                folder = Path(face[key])
+                self.assertTrue((folder / "roi_height_map_um.npy").is_file())
+                self.assertTrue((folder / "stack.xml").is_file())
+                self.assertFalse((folder / "mip.tif").exists())
+                self.assertFalse((folder / "height_mip_overlay.png").exists())
+        self.assertTrue(all("mip_path" not in s for s in r["stacks"]))
+
+    def test_af_photo_no_xy_each_surface_and_timeout(self):
+        self.d.xy_enabled = False
+        step = height_step(3, current=True)
+        step["params"]["af_photo"] = True
+        self.d.mark_fault = "lower_capture"
+        r = self.execute(body([step]))
+        self.assertEqual(r["state"], "failed")
+        self.assertEqual(self.d.capture_kinds, ["confocal"] * 2)
+        self.assertEqual(len(r["af_photos"]), 1)
+        self.assertFalse(r["images"])
+        path = Path(r["af_photos"][0]["path"])
+        self.assertTrue(path.is_file())
+        self.assertFalse(json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))["xy_verified"])
 
     def test_three_faces_zstack_mode_gaussian_fit_and_artifacts(self):
         step = height_step(3, current=True)

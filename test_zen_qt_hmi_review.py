@@ -202,8 +202,9 @@ class RecipeHmiTests(unittest.TestCase):
         self.assertIn("需重做", self.p.meta_parent.text())
         self.assertIn("重新检查", self.p.validation_hint.text())
         self.assertTrue(self.p.save_new_version())
-        self.assertIn("参数检查 待完成", self.p.meta_parent.text())
-        self.assertIn("尚未检查", self.p.tests.toPlainText())
+        self.assertIn("参数检查 ✓", self.p.meta_parent.text())
+        self.assertIn("工程试运行 待完成", self.p.meta_parent.text())
+        self.assertIn("参数检查：通过", self.p.tests.toPlainText())
 
     def test_deleted_step_can_be_restored_once_in_place(self):
         before = self.kinds()

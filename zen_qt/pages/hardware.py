@@ -32,6 +32,9 @@ class HardwarePage(QWidget):
 
         self.batch_button=QPushButton('一键测试…',clicked=self.start_batch)
         head.addWidget(QPushButton("Z-stack 数据…", clicked=self.open_stack_data))
+        self.tile_verify_button = QPushButton("Tile Scan 验证…", clicked=self.open_tile_verify)
+        self.tile_verify_button.setToolTip("ZEN 原生 Tile Scan 三阶段能力验证（只读检测 / 实验准备 / 小区域试扫）")
+        head.addWidget(self.tile_verify_button)
         head.addWidget(self.batch_button)
         self.batch_report_button=QPushButton('导出一键测试报告…',clicked=self.export_batch)
         head.addWidget(self.batch_report_button)
@@ -125,6 +128,12 @@ class HardwarePage(QWidget):
     def open_stack_data(self):
         from .stack_data import StackDataDialog
         StackDataDialog(self).exec()
+
+    def open_tile_verify(self):
+        from .tile_verify import TileVerifyDialog
+        dlg = TileVerifyDialog(self, self.app)
+        self.tile_verify_dialog = dlg
+        dlg.exec()
 
     # ---- session / binding ----
 
