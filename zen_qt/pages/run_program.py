@@ -1323,56 +1323,231 @@ class RunCenter(QWidget):
             self.cancel_auto_start()
             self.explain(e)
 
+    @staticmethod
+    def _parse_static_num(value):
+        from math import isfinite
+
+        if value in ("", None) or isinstance(value, bool):
+            return None
+        if isinstance(value, str) and value.strip().startswith("@"):
+            return None
+        try:
+            num = float(value)
+            return num if isfinite(num) else None
+        except (TypeError, ValueError):
+            return None
+
+    @classmethod
+    def format_start_confirmation(cls, plan, *, recipe_name, revision, mode, sample) -> str:
+        """Build safety confirmation text strictly from the compiled execution plan."""
+        mode_names = {
+            "production": "日常测量",
+            "engineering": "配方测试（现场设备）",
+            "simulation": "离线演示（模拟设备）",
+        }
+        mode_txt = mode_names.get(mode, str(mode))
+        nodes = [n for _, n in flatten(plan.steps)]
+
+        measure_xy = []
+        motion_xy = []
+        motion_z = []
+        safe_z_overrides = []
+        dynamic_notes = []
+        surface_counts = []
+        has_current_only_height = False
+        standalone_xy_count = 0
+        loop_xy_count = 0
+
+        for n in nodes:
+            kind = n.get("kind")
+            sid = n.get("step_id", "")
+            lbl = n.get("label", kind or "")
+            p = n.get("params") or {}
+            step_tag = f"{sid}（{lbl}）" if sid else lbl
+
+            if kind == "measure_angle":
+                for row in p.get("points_um") or []:
+                    x = cls._parse_static_num(row[0] if len(row) > 0 else None)
+                    y = cls._parse_static_num(row[1] if len(row) > 1 else None)
+                    if x is not None and y is not None:
+                        measure_xy.append((x, y))
+                        motion_xy.append((x, y))
+                zc = cls._parse_static_num(p.get("z_um"))
+                half = cls._parse_static_num(
+                    p.get("prescan_half_um") if p.get("predict_plane") else p.get("half_um")
+                )
+                if zc is not None:
+                    motion_z.append(zc - (half or 0.0))
+                    motion_z.append(zc + (half or 0.0))
+                elif p.get("z_um") not in ("", None):
+                    dynamic_notes.append(f"{step_tag}：测角初始 Z 为动态引用（{p.get('z_um')}）")
+
+            elif kind == "measure_heights":
+                sc = int(p.get("surface_count", 3) or 3)
+                surface_counts.append(sc)
+                xy_mode = p.get("xy_mode", "motorized")
+                if xy_mode == "current":
+                    # Fixed current position: NEVER include stale/unexecuted points_um.
+                    has_current_only_height = True
+                else:
+                    for row in p.get("points_um") or []:
+                        x = cls._parse_static_num(row[0] if len(row) > 0 else None)
+                        y = cls._parse_static_num(row[1] if len(row) > 1 else None)
+                        if x is not None and y is not None:
+                            measure_xy.append((x, y))
+                            motion_xy.append((x, y))
+                from zen_heights import face_parameters
+
+                for idx, face in enumerate((p.get("surfaces") or [])[:sc], 1):
+                    if not isinstance(face, dict):
+                        continue
+                    zc = cls._parse_static_num(face.get("z_um"))
+                    fp = face_parameters(p, face)
+                    half_key = "prescan_half_um" if xy_mode == "motorized" else "half_um"
+                    half = cls._parse_static_num(fp.get(half_key))
+                    if zc is not None:
+                        motion_z.append(zc - (half or 0.0))
+                        motion_z.append(zc + (half or 0.0))
+                    elif face.get("z_um") not in ("", None):
+                        dynamic_notes.append(
+                            f"{step_tag}：Z{idx} 初始 Z 为动态引用（{face.get('z_um')}）"
+                        )
+
+            elif kind == "point_loop":
+                for row in p.get("points_um") or []:
+                    x = cls._parse_static_num(row[0] if len(row) > 0 else None)
+                    y = cls._parse_static_num(row[1] if len(row) > 1 else None)
+                    z = cls._parse_static_num(row[2] if len(row) > 2 else None)
+                    if x is not None and y is not None:
+                        motion_xy.append((x, y))
+                        loop_xy_count += 1
+                    if z is not None:
+                        motion_z.append(z)
+
+            elif kind == "move_xy":
+                standalone_xy_count += 1
+                raw_x, raw_y = p.get("x_um"), p.get("y_um")
+                x = cls._parse_static_num(raw_x)
+                y = cls._parse_static_num(raw_y)
+                if x is not None and y is not None:
+                    motion_xy.append((x, y))
+                else:
+                    dynamic_notes.append(
+                        f"{step_tag}：XY 目标含动态引用（X={raw_x}, Y={raw_y}）"
+                    )
+                raw_sz = p.get("safe_z_um")
+                if raw_sz not in ("", None):
+                    sz = cls._parse_static_num(raw_sz)
+                    if sz is not None:
+                        safe_z_overrides.append(f"{step_tag} = {sz:g} µm")
+                        motion_z.append(sz)
+                    else:
+                        safe_z_overrides.append(f"{step_tag} = 动态引用（{raw_sz}）")
+                        dynamic_notes.append(f"{step_tag}：步骤转场 Z 为动态引用（{raw_sz}）")
+
+            elif kind == "move_z":
+                raw_z = p.get("z_um")
+                z = cls._parse_static_num(raw_z)
+                if p.get("relative"):
+                    dynamic_notes.append(f"{step_tag}：相对当前 Z 移动（{raw_z} µm）")
+                elif z is not None:
+                    motion_z.append(z)
+                elif raw_z not in ("", None):
+                    dynamic_notes.append(f"{step_tag}：目标 Z 为动态引用（{raw_z}）")
+
+            elif kind == "autofocus":
+                raw_c = p.get("center_um")
+                zc = cls._parse_static_num(raw_c)
+                half = cls._parse_static_num(p.get("half_um"))
+                if raw_c in ("", None):
+                    dynamic_notes.append(
+                        f"{step_tag}：以运行时当前 Z 为中心 AF（±{half:g} µm）"
+                        if half is not None
+                        else f"{step_tag}：以运行时当前 Z 为中心 AF"
+                    )
+                elif zc is not None:
+                    motion_z.append(zc - (half or 0.0))
+                    motion_z.append(zc + (half or 0.0))
+                else:
+                    dynamic_notes.append(f"{step_tag}：AF 搜索中心为动态引用（{raw_c}）")
+
+            elif kind == "zstack":
+                for field_name, label_txt in (("first_um", "起始 Z"), ("last_um", "结束 Z")):
+                    raw_v = p.get(field_name)
+                    v = cls._parse_static_num(raw_v)
+                    if v is not None:
+                        motion_z.append(v)
+                    elif raw_v not in ("", None):
+                        dynamic_notes.append(f"{step_tag}：{label_txt} 为动态引用（{raw_v}）")
+
+        lines = [
+            f"配方：{recipe_name} (Rev.{revision:03d})",
+            f"模式：{mode_txt}",
+            f"产品编号：{sample}",
+            f"执行步骤数：{len(nodes)}",
+        ]
+        if measure_xy:
+            mxs = [x for x, _ in measure_xy]
+            mys = [y for _, y in measure_xy]
+            lines.append(f"测量点数：{len(measure_xy)}")
+            lines.append(
+                f"测量点 XY 范围：X {min(mxs):g}~{max(mxs):g} µm，Y {min(mys):g}~{max(mys):g} µm"
+            )
+        if motion_xy:
+            txs = [x for x, _ in motion_xy]
+            tys = [y for _, y in motion_xy]
+            extra_parts = []
+            if standalone_xy_count:
+                extra_parts.append(f"含 {standalone_xy_count} 个独立 XY 移动")
+            if loop_xy_count:
+                extra_parts.append(f"含 {loop_xy_count} 个循环点位")
+            suffix = f"（{'，'.join(extra_parts)}）" if extra_parts else ""
+            lines.append(
+                f"实际运动目标 XY 范围：X {min(txs):g}~{max(txs):g} µm，Y {min(tys):g}~{max(tys):g} µm{suffix}"
+            )
+        elif has_current_only_height and not dynamic_notes:
+            lines.append("XY 运动：固定当前位置（不执行 XY 转场）")
+        if surface_counts:
+            lines.append(f"测量面数：{' / '.join(str(c) for c in surface_counts)}")
+        z_min = plan.common.get("z_min_um")
+        z_max = plan.common.get("z_max_um")
+        safe_z = plan.common.get("safe_z_um")
+        if motion_z:
+            lines.append(f"静态计划 Z 范围：{min(motion_z):g} ~ {max(motion_z):g} µm")
+        if z_min is not None and z_max is not None:
+            lines.append(f"允许 Z 范围：{z_min:g} ~ {z_max:g} µm")
+        if safe_z is not None:
+            lines.append(f"公共安全转场 Z：{safe_z:g} µm")
+        if safe_z_overrides:
+            lines.append("步骤覆盖转场 Z：" + "；".join(safe_z_overrides))
+        if dynamic_notes:
+            lines.append("动态/相对目标（运行前无法完全静态确定）：")
+            for note in dynamic_notes:
+                lines.append("  • " + note)
+        lines.append("")
+        lines.append(
+            "请确认装夹、物镜、实际运动目标范围及允许 Z 范围安全，且所选 ZEN 实验不会自动换物镜或恢复未知位置。"
+        )
+        return "\n".join(lines)
+
     def _confirm_start_dialog(self, plan) -> bool:
         from PySide6.QtWidgets import QMessageBox
 
         rec = self.library().find(self._selection[0]) if self._selection else None
         name = rec["name"] if rec else "未命名配方"
         rev = self._selection[1] if self._selection else 0
-        mode_names = {
-            "production": "日常测量",
-            "engineering": "配方测试（现场设备）",
-            "simulation": "离线演示（模拟设备）",
-        }
-        mode_txt = mode_names.get(self.mode.currentData(), self.mode.currentData())
-        nodes = [n for _, n in flatten(plan.steps)]
-        pts = []
-        surfaces = None
-        for n in nodes:
-            if n["kind"] == "measure_heights":
-                surfaces = int(n["params"].get("surface_count", 3) or 3)
-            for row in n.get("params", {}).get("points_um", []) or []:
-                try:
-                    pts.append((float(row[0]), float(row[1])))
-                except (ValueError, TypeError, IndexError):
-                    pass
-        lines = [
-            f"配方：{name} (Rev.{rev:03d})",
-            f"模式：{mode_txt}",
-            f"产品编号：{self.app.sample_edit.text().strip()}",
-        ]
-        if pts:
-            xs = [x for x, _ in pts]
-            ys = [y for _, y in pts]
-            lines.append(f"测量点数：{len(pts)}")
-            lines.append(f"XY 范围：X {min(xs):g}~{max(xs):g} µm，Y {min(ys):g}~{max(ys):g} µm")
-        if surfaces is not None:
-            lines.append(f"测量面数：{surfaces}")
-        z_min = plan.common.get("z_min_um")
-        z_max = plan.common.get("z_max_um")
-        safe_z = plan.common.get("safe_z_um")
-        if z_min is not None and z_max is not None:
-            lines.append(f"允许 Z 范围：{z_min:g} ~ {z_max:g} µm")
-        if safe_z is not None:
-            lines.append(f"安全转场 Z：{safe_z:g} µm")
-        lines.append("")
-        lines.append("请确认装夹、物镜、运动路径及允许 Z 范围安全，且所选 ZEN 实验不会自动换物镜或恢复未知位置。")
-
+        text = self.format_start_confirmation(
+            plan,
+            recipe_name=name,
+            revision=rev,
+            mode=self.mode.currentData(),
+            sample=self.app.sample_edit.text().strip(),
+        )
         self.current_action.setText("当前动作：等待安全确认")
         box = QMessageBox(
             QMessageBox.Question,
             "确认开始测量",
-            "\n".join(lines),
+            text,
             QMessageBox.Ok | QMessageBox.Cancel,
             self,
         )
@@ -1380,6 +1555,7 @@ class RunCenter(QWidget):
         box.button(QMessageBox.Cancel).setText("取消")
         box.setDefaultButton(QMessageBox.Cancel)
         box.setEscapeButton(QMessageBox.Cancel)
+        self._last_confirm_dialog_text = text
         return box.exec() == QMessageBox.Ok
 
     def on_rpc_result(self, tag, value):

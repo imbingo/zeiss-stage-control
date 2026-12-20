@@ -329,6 +329,89 @@ class V217WorkbenchTests(unittest.TestCase):
         )
         self.assertTrue(renderer.isValid())
 
+    def test_start_confirmation_dialog_real_text_covers_all_motion_and_overrides(self):
+        """Verify actual QMessageBox text (without mocking _confirm_start_dialog)."""
+        self.w.connect_demo("sequence")
+        self.assertTrue(_wait(lambda: not self.w.workflow.busy))
+
+        # Exact repro: multi-surface height 0..10 um + standalone move_xy (5000, 6000, safe_z=35) + common safe_z=50
+        h = height_step(current=False)
+        h["params"]["points_um"] = [
+            [0, 0, ""],
+            [10, 0, ""],
+            [10, 10, ""],
+            [0, 10, ""],
+        ]
+        h["params"]["prescan_indices"] = [0, 1, 2, 3]
+        mv = make_step("move_xy", x_um=5000, y_um=6000, safe_z_um=35)
+        self.p._body["common_params"]["safe_z_um"] = 50
+        self.p._body["program_steps"] = [h, mv]
+        self.p.mark_dirty()
+        self.assertTrue(self.p.save_new_version())
+
+        self.c.select_recipe(self.p.current_id, self.p.current_rev, mode="simulation")
+        self.w.sample_edit.setText("SAFE_REPRO")
+        self.w.operator_edit.setText("ENG1")
+
+        captured_texts = []
+        original_exec = QMessageBox.exec
+
+        def spy_exec(box):
+            captured_texts.append(box.text())
+            return QMessageBox.Cancel
+
+        with patch.object(QMessageBox, "exec", new=spy_exec):
+            self.c.start(interactive=True)
+            self.assertTrue(_wait(lambda: len(captured_texts) == 1, 15))
+
+        text = captured_texts[0]
+        self.assertIn("测量点 XY 范围：X 0~10 µm，Y 0~10 µm", text)
+        self.assertIn("实际运动目标 XY 范围：X 0~5000 µm，Y 0~6000 µm", text)
+        self.assertIn("公共安全转场 Z：50 µm", text)
+        self.assertIn("步骤覆盖转场 Z：", text)
+        self.assertIn(mv["step_id"], text)
+        self.assertIn("35 µm", text)
+
+    def test_start_confirmation_covers_loops_dynamic_refs_and_ignores_stale_current_points(self):
+        # 1) point_loop + dynamic @ref + relative move_z
+        load = make_step("load_experiment", experiment="Demo AF")
+        af = make_step("autofocus", center_um="", half_um=5)
+        mz_ref = make_step("move_z", z_um=f"@{af['step_id']}.z_um", relative=False)
+        mz_rel = make_step("move_z", z_um=12, relative=True)
+        loop = make_step("point_loop", points_um=[[100, 200, 80], [3000, 4000, 90]])
+        loop["children"] = [make_step("wait", seconds=0.1)]
+        self.p._body["common_params"].update(safe_z_um=40, z_min_um=0, z_max_um=300)
+        self.p._body["program_steps"] = [load, af, mz_ref, mz_rel, loop]
+        self.p.mark_dirty()
+        self.assertTrue(self.p.save_new_version())
+        self.c.select_recipe(self.p.current_id, self.p.current_rev, mode="simulation")
+        plan = self.c.build_plan()
+        text = self.c.format_start_confirmation(
+            plan, recipe_name="DynamicTest", revision=1, mode="engineering", sample="S2"
+        )
+        self.assertIn("实际运动目标 XY 范围：X 100~3000 µm，Y 200~4000 µm", text)
+        self.assertIn("含 2 个循环点位", text)
+        self.assertIn("动态/相对目标", text)
+        self.assertIn(af["step_id"], text)
+        self.assertIn(mz_ref["step_id"], text)
+        self.assertIn(f"@{af['step_id']}.z_um", text)
+        self.assertIn(mz_rel["step_id"], text)
+
+        # 2) Fixed current-position height scan with stale points_um MUST NOT show stale XY
+        h_cur = height_step(current=True)
+        h_cur["params"]["points_um"] = [[9999, 8888, ""], [7777, 6666, ""]]
+        self.p._body["program_steps"] = [h_cur]
+        self.p.mark_dirty()
+        self.assertTrue(self.p.save_new_version())
+        self.c.select_recipe(self.p.current_id, self.p.current_rev, mode="simulation")
+        plan_cur = self.c.build_plan()
+        text_cur = self.c.format_start_confirmation(
+            plan_cur, recipe_name="CurOnly", revision=1, mode="engineering", sample="S3"
+        )
+        self.assertNotIn("9999", text_cur)
+        self.assertNotIn("8888", text_cur)
+        self.assertIn("固定当前位置（不执行 XY 转场）", text_cur)
+
 
 if __name__ == "__main__":
     unittest.main()
