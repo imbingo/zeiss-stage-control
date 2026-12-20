@@ -196,6 +196,51 @@ class SimulatedMarkDevice(SimulatedDevice):
             self.lab_exposure=p['exposure_value'];return {}
         raise ValueError('未知模拟硬件操作')
 
+    def _tile_sim(self):
+        sim = getattr(self, '_tile_delegate', None)
+        if sim is None:
+            from .tiles_capture import SimulatedTileDevice
+            sim = self._tile_delegate = SimulatedTileDevice(xy_enabled=self.xy_enabled)
+        sim.xy_enabled = self.xy_enabled
+        sim.connected = self.connected
+        sim.xy = self.xy
+        sim.z = self.z
+        sim.optics = self.optics
+        return sim
+
+    def tile_reflection_services(self):
+        return self._tile_sim().tile_reflection_services()
+
+    def tile_reflection_methods(self, service_name):
+        return self._tile_sim().tile_reflection_methods(service_name)
+
+    def call_tiles_rpc(self, method_name, fields_dict, timeout=10.0):
+        return self._tile_sim().call_tiles_rpc(method_name, fields_dict, timeout=timeout)
+
+    def tile_load_experiment(self, name, timeout=10.0):
+        return self._tile_sim().tile_load_experiment(name, timeout=timeout)
+
+    def tile_clone_experiment(self, orig_id, timeout=10.0):
+        return self._tile_sim().tile_clone_experiment(orig_id, timeout=timeout)
+
+    def tile_export_experiment(self, eid, timeout=10.0):
+        return self._tile_sim().tile_export_experiment(eid, timeout=timeout)
+
+    def tile_get_image_output_path(self, timeout=5.0):
+        return self._tile_sim().tile_get_image_output_path(timeout=timeout)
+
+    def tile_monitor_experiment(self, eid, timeout=60.0):
+        return self._tile_sim().tile_monitor_experiment(eid, timeout=timeout)
+
+    def tile_stop_experiment(self, eid, timeout=5.0):
+        return self._tile_sim().tile_stop_experiment(eid, timeout=timeout)
+
+    def tile_get_status(self, eid, timeout=5.0):
+        return self._tile_sim().tile_get_status(eid, timeout=timeout)
+
+    def tile_run_experiment_future(self, eid, output_name, timeout=60.0):
+        return self._tile_sim().tile_run_experiment_future(eid, output_name, timeout=timeout)
+
 
 class SimulatedSequenceDevice(SimulatedMarkDevice):
     """Combined tilt-plane and paired-frame demo; never accesses a microscope."""

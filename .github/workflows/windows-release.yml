@@ -77,7 +77,7 @@ jobs:
           @'
           import sys, unittest
           sys.path.insert(0, '.')
-          suite = unittest.defaultTestLoader.loadTestsFromNames(['test_zen_qt_smoke', 'test_zen_qt_regressions', 'test_zen_qt_sequence','test_zen_qt_recipes','test_zen_qt_manual','test_zen_qt_program','test_zen_qt_hotfix','test_zen_qt_engineering','test_zen_qt_action_feedback','test_zen_qt_hmi_review','test_zen_qt_prediction','test_zen_qt_heights','test_zen_qt_stack_data','test_zen_qt_v217'])
+          suite = unittest.defaultTestLoader.loadTestsFromNames(['test_zen_qt_smoke', 'test_zen_qt_regressions', 'test_zen_qt_sequence','test_zen_qt_recipes','test_zen_qt_manual','test_zen_qt_program','test_zen_qt_hotfix','test_zen_qt_engineering','test_zen_qt_action_feedback','test_zen_qt_hmi_review','test_zen_qt_prediction','test_zen_qt_heights','test_zen_qt_stack_data','test_zen_qt_v217','test_zen_tile_scan'])
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           sys.exit(not result.wasSuccessful() or result.testsRun != suite.countTestCases() or result.testsRun == 0 or bool(result.skipped))
           '@ | Set-Content -Encoding utf8 qt-smoke-runner.py
@@ -163,7 +163,7 @@ jobs:
           cmd /c 'check_windows.bat --no-pause'
           if ($LASTEXITCODE) { throw 'Installed runtime check failed' }
           $env:QT_QPA_PLATFORM = 'offscreen'
-          & ./runtime/python.exe -I -B -c "import sys,tempfile,pathlib; sys.path.insert(0,'.'); from PySide6.QtSvg import QSvgRenderer; from PySide6.QtWidgets import QApplication; from zen_qt.app import WorkbenchWindow; from zen_qt.pages.height_editor import HEIGHT_PRESETS; app=QApplication([]); w=WorkbenchWindow(pathlib.Path(tempfile.mkdtemp())/'data'); w.resize(1366,768); w.show(); app.processEvents(); print('Installed nav width:', w.nav_rail.width(), 'Version ok:', '2.17.0' in w.windowTitle()); assert w.nav_rail.width()==72 and not w.nav_buttons['sequence'].icon().isNull() and '2.17.0' in w.windowTitle() and '开始测量' in w.pages['sequence'].start_button.text() and hasattr(w.pages['recipes'], 'test_menu_button'); w.close()"
+          & ./runtime/python.exe -I -B -c "import sys,tempfile,pathlib; sys.path.insert(0,'.'); from PySide6.QtSvg import QSvgRenderer; from PySide6.QtWidgets import QApplication; from zen_api.lm.acquisition.v1 import tiles_service_pb2, tiles_service_pb2_grpc; from zen_qt.app import WorkbenchWindow; from zen_qt.pages.tile_verify import TileVerifyDialog; app=QApplication([]); w=WorkbenchWindow(pathlib.Path(tempfile.mkdtemp())/'data'); w.resize(1366,768); w.show(); app.processEvents(); hw=w.pages['hardware']; dlg=TileVerifyDialog(hw, w); dlg.show(); app.processEvents(); print('Installed nav width:', w.nav_rail.width(), 'TileDialog ok:', dlg.tabs.count()==3); assert w.nav_rail.width()==72 and not w.nav_buttons['sequence'].icon().isNull() and '2.17.0' in w.windowTitle() and hasattr(hw, 'tile_verify_button') and dlg.tabs.count()==3; dlg.close(); w.close()"
           if ($LASTEXITCODE) { throw 'Installed V2.17.0 UI verification failed' }
           Pop-Location
           Compress-Archive -Path "$env:PAYLOAD/*" -DestinationPath release/LSM_Measurement_Portable_V2.17.0.zip
