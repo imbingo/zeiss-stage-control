@@ -61,19 +61,29 @@ class RecipesPage(RecipeTools, VersionPage):
             )
         )
         groups = {}
+        unadapted_parent = None
         for key, (group, title, fields) in CATALOG.items():
+            if key == "set_gain":
+                if unadapted_parent is None:
+                    unadapted_parent = QTreeWidgetItem(["待适配功能"])
+                item = QTreeWidgetItem([title + " · 待适配"])
+                item.setData(0, Qt.UserRole, key)
+                item.setToolTip(
+                    0, "允许查看历史草稿；未确认官方接口前禁止执行，不使用相机曝光接口代替"
+                )
+                unadapted_parent.addChild(item)
+                continue
             if group not in groups:
                 parent = QTreeWidgetItem([group])
                 self.catalog.addTopLevelItem(parent)
                 groups[group] = parent
-            item = QTreeWidgetItem([title + (" · 待适配" if key == "set_gain" else "")])
+            item = QTreeWidgetItem([title])
             item.setData(0, Qt.UserRole, key)
             groups[group].addChild(item)
-            if key == "set_gain":
-                item.setToolTip(
-                    0, "允许离线配置；未确认官方接口前禁止执行，不使用相机曝光接口代替"
-                )
         self.catalog.expandAll()
+        if unadapted_parent is not None:
+            self.catalog.addTopLevelItem(unadapted_parent)
+            unadapted_parent.setExpanded(False)
         self.library_tabs.addTab(self.catalog, "步骤库")
         layout.insertWidget(index, self.library_tabs, 1)
         button = QPushButton("插入模板…", clicked=self.choose_template)
@@ -84,9 +94,11 @@ class RecipesPage(RecipeTools, VersionPage):
                 widget.setText(
                     "动作可自由编排；到位校验、图像完整性和异常归档由执行器负责。"
                 )
-        self.from_here_button = QPushButton("从此处试运行", clicked=self.run_from_here)
-        # Group the action bar by consequence: checks and simulation never
-        # touch hardware; the amber group drives the connected device.
+        self.save_button.setText("保存")
+        self.release_button.setText("发布配方")
+        self.from_here_button = QPushButton("从选中步骤开始", clicked=self.run_from_here)
+        # Keep legacy button attributes in the bar layout (hidden) for test compatibility,
+        # while presenting the streamlined [保存] [测试 ▾] [发布配方] primary actions.
         bar = self.test_step_button.parentWidget().layout()
         for button in (
             self.check_button,
@@ -97,18 +109,10 @@ class RecipesPage(RecipeTools, VersionPage):
         ):
             bar.removeWidget(button)
 
-        def rule():
-            line = QFrame()
-            line.setFrameShape(QFrame.VLine)
-            line.setStyleSheet(f"color:{theme.LINE};")
-            return line
-
-        bar.addWidget(label("不动设备", role="muted"))
         self.check_button.setToolTip("只检查参数、步骤依赖与运动范围，不连接也不驱动设备。")
         self.simulate_button.setToolTip("切到离线演示并在模拟设备上运行，不驱动现场设备。")
         bar.addWidget(self.check_button)
         bar.addWidget(self.simulate_button)
-        bar.addWidget(rule())
         self.device_group_label = label("会驱动已连接设备", role="muted")
         self.device_group_label.setStyleSheet(f"color:{theme.WARN};font-weight:600;")
         bar.addWidget(self.device_group_label)
@@ -122,8 +126,44 @@ class RecipesPage(RecipeTools, VersionPage):
                 tip + "连接现场设备时会下发运动 / 采集；启动前仍需在运行中心核对并确认。"
             )
             bar.addWidget(button)
-        bar.addWidget(rule())
+        for hidden_w in (
+            self.check_button,
+            self.simulate_button,
+            self.device_group_label,
+            self.test_step_button,
+            self.from_here_button,
+            self.trial_button,
+        ):
+            hidden_w.hide()
+
+        self.save_bar_button = QPushButton("保存", clicked=self.save_new_version)
+        self.save_bar_button.setToolTip("保存当前草稿并自动执行静态参数检查")
+        bar.addWidget(self.save_bar_button)
+
+        self.test_menu_button = QPushButton("测试")
+        self.test_menu_button.setObjectName("moving")
+        self.test_menu_button.setToolTip("执行现场测试或离线模拟；现场测试与离线模拟严格区分")
+        self.test_menu = QMenu(self.test_menu_button)
+        self.test_menu.addSection("现场设备测试（驱动已连接设备）")
+        self.act_test_full = self.test_menu.addAction("测试完整配方", self.field_trial)
+        self.act_test_step = self.test_menu.addAction("测试选中步骤", self.test_step)
+        self.act_test_from_here = self.test_menu.addAction("从选中步骤开始", self.run_from_here)
+        self.act_test_single = self.test_menu.addAction("单点试扫", self.prepare_height_preview)
+        self.test_menu.addSection("离线演示（不动设备）")
+        self.act_test_sim = self.test_menu.addAction("离线模拟", self.simulate)
+        self.test_menu_button.setMenu(self.test_menu)
+        self.test_menu.aboutToShow.connect(self._sync_test_menu)
+        bar.addWidget(self.test_menu_button)
+
         bar.addWidget(self.release_button)
+
+        # Inline quick-action button shown next to validation_hint when publish lacks field trial.
+        self.release_action_button = QPushButton("开始测试", clicked=self.field_trial)
+        self.release_action_button.hide()
+        hint_parent = self.validation_hint.parentWidget()
+        if hint_parent and hint_parent.layout():
+            hint_parent.layout().addWidget(self.release_action_button)
+
         self._deleted = None
         self.add_catalog_button = QPushButton(
             "添加所选步骤",
@@ -136,6 +176,14 @@ class RecipesPage(RecipeTools, VersionPage):
         layout.insertWidget(index + 1, self.add_catalog_button)
         self._points_target = None
         self.install_recipe_tools()
+
+    def _sync_test_menu(self):
+        node = self._find_step(self._selected_step_id)
+        has_step = bool(node and node.get("kind") != "common")
+        is_heights = bool(node and node.get("kind") == "measure_heights")
+        self.act_test_step.setEnabled(has_step)
+        self.act_test_from_here.setEnabled(has_step)
+        self.act_test_single.setEnabled(is_heights)
 
     def refresh_all(self):
         if not self.current_id:
@@ -374,6 +422,13 @@ class RecipesPage(RecipeTools, VersionPage):
                     wrap=True,
                 )
             )
+        elif kind == "measure_heights":
+            p = n.setdefault("params", {})
+            self.form.addRow("步骤编号", label(n["step_id"], role="muted"))
+            self._entry("步骤名称", n, "label")
+            from .height_editor import build_height_editor
+
+            build_height_editor(self, n)
         elif kind in CATALOG:
             p = n.setdefault("params", {})
             window_edits = []
@@ -871,11 +926,43 @@ class RecipesPage(RecipeTools, VersionPage):
             )
             self._body = b
             self._dirty = False
+            report = None
+            try:
+                report = self.library.check(self.current_id, self.current_rev)
+            except (ValueError, OSError):
+                report = None
             self.refresh_all()
+            if report is not None:
+                if report.get("result") == "passed":
+                    self.validation_hint.setText(
+                        "草稿已保存，参数检查通过；可点击“测试”进行验证。"
+                    )
+                else:
+                    detail = (
+                        report.get("items", [{}])[0].get("detail")
+                        or "参数检查未通过，请查看详情。"
+                    )
+                    self.validation_hint.setText("草稿已保存，参数检查未通过：" + detail)
+                    self._expand_height_error_section(detail)
             return True
         except (ValueError, OSError) as e:
             QMessageBox.warning(self, "保存失败", str(e))
             return False
+
+    def _expand_height_error_section(self, detail: str):
+        sections = getattr(self, "height_sections", None)
+        if not isinstance(sections, dict):
+            return
+        text = str(detail or "")
+        if any(k in text for k in ("prominence", "snr", "roi", "突出", "信噪", "ROI")):
+            if "adv_quality" in sections:
+                sections["adv_quality"].set_expanded(True)
+        if any(k in text for k in ("规格", "dZ21", "dZ32", "dz21", "dz32")):
+            if "adv_limits" in sections:
+                sections["adv_limits"].set_expanded(True)
+        if any(k in text for k in ("超时", "残差", "独立")):
+            if "adv_scan" in sections:
+                sections["adv_scan"].set_expanded(True)
 
     def change_template(self, *_):
         pass
@@ -887,23 +974,31 @@ class RecipesPage(RecipeTools, VersionPage):
                 return
         if self._read_only():
             self.validation_hint.setText(
-                "正式版只读：先点击“复制为新草稿”，再添加步骤。"
+                "已发布版本只读：先点击左侧“复制为新草稿”，再添加步骤。"
             )
             return
-        # One level: twelve actions under section headings, no submenus.
         self.add_menu = QMenu(self)
         self.add_actions = {}
         seen = set()
+        deferred = []
         for kind, (group, title, _) in CATALOG.items():
+            if kind == "set_gain":
+                deferred.append((kind, title))
+                continue
             if group not in seen:
                 seen.add(group)
                 self.add_menu.addSection(group)
-            action = self.add_menu.addAction(
-                title + (" · 待适配" if kind == "set_gain" else "")
-            )
+            action = self.add_menu.addAction(title)
             action.setData(kind)
             self.add_actions[kind] = action
             action.triggered.connect(lambda checked=False, k=kind: self.add_kind(k))
+        if deferred:
+            self.add_menu.addSection("待适配功能")
+            for kind, title in deferred:
+                action = self.add_menu.addAction(title + " · 待适配")
+                action.setData(kind)
+                self.add_actions[kind] = action
+                action.triggered.connect(lambda checked=False, k=kind: self.add_kind(k))
         self.add_menu.popup(QCursor.pos())
 
     def add_kind(self, kind):
@@ -1253,29 +1348,41 @@ class RecipesPage(RecipeTools, VersionPage):
         super().check_recipe()
 
     def release_recipe(self):
+        if hasattr(self, "release_action_button"):
+            self.release_action_button.hide()
         if not self.current_id:
-            self.validation_hint.setText("请先选择需要放行的草稿。")
+            self.validation_hint.setText("请先选择需要发布的草稿。")
             return
         v = self.library.get(self.current_id, self.current_rev)
         if v["status"] != "draft":
             self.validation_hint.setText(
-                "当前版本已放行或归档，为只读版本，无需再次放行；要变更请复制为新草稿。"
+                "当前版本已发布或已归档，为只读版本；要修改请复制为新草稿。"
             )
             self.tabs.setCurrentIndex(2)
             return
         missing = []
+        needs_trial = False
         if self._dirty:
             missing.append("保存当前草稿")
         if v["body"].get("example"):
-            missing.append("演示配方不能放行现场；请新建现场配方并设置真实参数")
+            missing.append("演示配方不能发布现场；请新建现场配方并设置真实参数")
         if (v.get("checks") or {}).get("result") != "passed":
-            missing.append("通过“检查配方”")
+            missing.append("通过参数检查（点击“保存”自动检查）")
         if v.get("validation", {}).get("state") != "field_trial_passed":
-            missing.append("完成同版本、完整流程的“现场工程试运行”")
+            missing.append("完成同版本、完整流程的现场测试（离线模拟不计入）")
+            needs_trial = True
         if not self._operator():
             missing.append("填写工程师 / 操作员")
         if missing:
-            self.validation_hint.setText("放行尚缺条件：\n• " + "\n• ".join(missing))
+            self.validation_hint.setText("发布配方（放行尚缺条件）：\n• " + "\n• ".join(missing))
+            if (
+                needs_trial
+                and not self._dirty
+                and not v["body"].get("example")
+                and (v.get("checks") or {}).get("result") == "passed"
+                and hasattr(self, "release_action_button")
+            ):
+                self.release_action_button.show()
             self.tabs.setCurrentIndex(2)
             return
         super().release_recipe()

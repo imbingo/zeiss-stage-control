@@ -323,19 +323,51 @@ class RunCenter(QWidget):
         head_row.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         head = hbox(head_row, spacing=6, margins=0)
         for title, fn in [
-            ("查看配方", lambda: app.navigate("recipes")),
-            ("完整任务", self.clear_scope),
+            ("查看配方", self.edit_selected),
             ("离线演示", self.demo),
         ]:
             head.addWidget(QPushButton(title, clicked=fn))
+        self.test_mode_badge = label("", wrap=False)
+        self.test_mode_badge.setStyleSheet(
+            f"background:{theme.WARN_SOFT}; color:{theme.WARN}; "
+            f"border:1px solid {theme.WARN_LINE}; border-radius:4px; "
+            f"padding:2px 8px; font-size:11.5px; font-weight:600;"
+        )
+        self.test_mode_badge.hide()
+        head.addWidget(self.test_mode_badge)
+        self.clear_scope_button = QPushButton("恢复完整配方", clicked=self.clear_scope)
+        self.clear_scope_button.hide()
+        head.addWidget(self.clear_scope_button)
         head.addStretch(1)
         # Share the always-visible topbar stop button to avoid duplicate stop controls.
         self.stop_button = app.stop_button
-        self.plan_toggle = QPushButton("任务概览")
+        self.plan_toggle = QPushButton("任务详情")
         self.plan_toggle.setCheckable(True)
         self.plan_toggle.setChecked(False)
         head.addWidget(self.plan_toggle)
         lay.addWidget(head_row)
+
+        # Always-visible error/interlock alert banner (stays visible even when task panel is collapsed or wide).
+        self.alert_banner = QFrame()
+        self.alert_banner.setObjectName("alertBanner")
+        self.alert_banner.setStyleSheet(
+            f"QFrame#alertBanner {{ background:{theme.BAD_SOFT}; border:1px solid {theme.BAD_LINE}; "
+            f"border-radius:6px; }}"
+        )
+        ab_row = hbox(self.alert_banner, spacing=8, margins=(8, 5, 8, 5))
+        self.alert_text = label("", wrap=True)
+        self.alert_text.setStyleSheet(f"color:{theme.BAD}; font-size:12px; font-weight:600; border:none;")
+        ab_row.addWidget(self.alert_text, 1)
+        self.alert_action = QPushButton()
+        self.alert_action.clicked.connect(
+            lambda: self._next_action_cb() if self._next_action_cb else None
+        )
+        self.alert_action.hide()
+        ab_row.addWidget(self.alert_action)
+        self.alert_retry = QPushButton("重新检查", clicked=self.preflight)
+        ab_row.addWidget(self.alert_retry)
+        self.alert_banner.hide()
+        lay.addWidget(self.alert_banner)
 
         body_row = QWidget()
         body_lay = hbox(body_row, spacing=5, margins=0)
@@ -371,7 +403,7 @@ class RunCenter(QWidget):
         ll = vbox(left, spacing=5, margins=(8, 7, 8, 7))
         task_head = QWidget()
         th_lay = hbox(task_head, spacing=4, margins=0)
-        th_lay.addWidget(label("本次任务", role="h3"))
+        th_lay.addWidget(label("本次测量", role="h3"))
         th_lay.addStretch(1)
         self.collapse_task_button = QToolButton()
         self.collapse_task_button.setObjectName("collapseBtn")
@@ -382,6 +414,12 @@ class RunCenter(QWidget):
         th_lay.addWidget(self.collapse_task_button)
         ll.addWidget(task_head)
 
+        self.recipe_search = QLineEdit()
+        self.recipe_search.setPlaceholderText("搜索测量配方…")
+        self.recipe_search.setClearButtonEnabled(True)
+        self.recipe_search.textChanged.connect(self._filter_recipes)
+        ll.addWidget(self.recipe_search)
+
         self.recipes = QComboBox()
         self.recipes.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.recipes.setMinimumContentsLength(10)
@@ -389,19 +427,21 @@ class RunCenter(QWidget):
         ll.addWidget(self.recipes)
 
         self.mode = QComboBox()
-        self.mode.addItem("正式运行", "production")
-        self.mode.addItem("工程试运行", "engineering")
+        self.mode.addItem("日常测量", "production")
+        self.mode.addItem("测试配方", "engineering")
         self.mode.addItem("离线演示", "simulation")
-        self.mode.currentIndexChanged.connect(
-            lambda _: self.invalidate(clear_confirmations=True)
-        )
+        self.mode.currentIndexChanged.connect(self._on_mode_changed)
+        self.mode.hide()
         ll.addWidget(self.mode)
 
         self.version_label = label("请选择配方", role="muted", wrap=True)
         self.version_label.setStyleSheet("font-size:11.5px;")
         ll.addWidget(self.version_label)
         self.summary = label("", role="muted", wrap=True)
-        self.summary.setStyleSheet("font-size:11.5px;")
+        self.summary.setStyleSheet(
+            f"font-size:11.5px; background:{theme.INSET}; border:1px solid {theme.LINE}; "
+            f"border-radius:4px; padding:4px 6px;"
+        )
         ll.addWidget(self.summary)
 
         identity = QWidget()
@@ -409,7 +449,7 @@ class RunCenter(QWidget):
         form.setContentsMargins(0, 2, 0, 2)
         form.setHorizontalSpacing(6)
         form.setVerticalSpacing(4)
-        form.addRow("样品", app.sample_edit)
+        form.addRow("产品编号", app.sample_edit)
         form.addRow("操作员", app.operator_edit)
         ll.addWidget(identity)
 
@@ -424,7 +464,7 @@ class RunCenter(QWidget):
         self.output.textChanged.connect(self._output_text_changed)
         output_row = QWidget()
         orow = hbox(output_row, spacing=4, margins=0)
-        orow.addWidget(label("目录", role="muted"))
+        orow.addWidget(label("输出目录", role="muted"))
         orow.addWidget(self.output, 1)
         browse_btn = QPushButton("…", clicked=self.choose_output, toolTip="选择图像输出目录")
         browse_btn.setFixedWidth(28)
@@ -443,14 +483,13 @@ class RunCenter(QWidget):
         sep.setStyleSheet(f"border:none; border-top:1px solid {theme.LINE}; max-height:1px;")
         ll.addWidget(sep)
 
-        ll.addWidget(label("执行前检查", role="h3"))
         self.path_confirm = QCheckBox("已核对装夹、路径及允许 Z 范围")
         self.load_confirm = QCheckBox("已验证实验不换物镜、不恢复未知位置")
         for c in (self.path_confirm, self.load_confirm):
-            c.setStyleSheet("font-size:12px;")
+            c.setStyleSheet("font-size:11.5px;")
             c.toggled.connect(self.refresh_enabled)
             ll.addWidget(c)
-        self.status = label("请选择配方，查看完整步骤。", role="muted", wrap=True)
+        self.status = label("就绪：点击“开始测量”自动检查并启动。", role="muted", wrap=True)
         self.status.setStyleSheet("font-size:11.5px;")
         ll.addWidget(self.status)
         self._next_action_cb = None
@@ -464,9 +503,11 @@ class RunCenter(QWidget):
         action_btns = QWidget()
         ab_lay = hbox(action_btns, spacing=6, margins=0)
         self.check_button = QPushButton("执行前检查", clicked=self.preflight)
-        self.start_button = QPushButton("启动任务", clicked=self.start)
+        self.check_button.hide()
+        self.start_button = QPushButton("▶ 开始测量", clicked=lambda: self.start(interactive=True))
         self.start_button.setObjectName("primary")
-        ab_lay.addWidget(self.check_button, 1)
+        self.start_button.setMinimumHeight(34)
+        ab_lay.addWidget(self.check_button)
         ab_lay.addWidget(self.start_button, 1)
         ll.addWidget(action_btns)
         ll.addStretch(1)
@@ -710,23 +751,81 @@ class RunCenter(QWidget):
     def library(self):
         return self.app.pages["recipes"].library
 
+    def _on_mode_changed(self, *_):
+        self._update_mode_badge()
+        self.invalidate(clear_confirmations=True)
+
+    def _filter_recipes(self, *_):
+        self.on_show()
+
+    def _update_mode_badge(self):
+        mode = self.mode.currentData()
+        v = self.library().get(*self._selection) if self._selection else None
+        if mode == "simulation":
+            self.test_mode_badge.setText("离线演示 · 模拟数据")
+            self.test_mode_badge.show()
+        elif self._height_preview:
+            self.test_mode_badge.setText("配方测试 · 单点试扫")
+            self.test_mode_badge.show()
+        elif self._scope:
+            self.test_mode_badge.setText(
+                "配方测试 · 从选中步骤开始" if self._from_here else "配方测试 · 单步测试"
+            )
+            self.test_mode_badge.show()
+        elif mode == "engineering" or (v and v["status"] == "draft"):
+            self.test_mode_badge.setText("配方测试 · 草稿/试运行")
+            self.test_mode_badge.show()
+        else:
+            self.test_mode_badge.hide()
+        self.clear_scope_button.setVisible(bool(self._scope or self._height_preview))
+
+    def _update_tab_visibility(self):
+        nodes = [n for _, n in flatten(self._body["program_steps"])] if self._body else []
+        has_angle = any(n["kind"] == "measure_angle" for n in nodes)
+        has_marks = any(n["kind"] in ("capture_upper", "capture_lower") for n in nodes) or bool(self.marks.frames)
+        has_heights = any(n["kind"] == "measure_heights" for n in nodes) or self.heights.table.rowCount() > 0
+        if not (has_angle or has_marks or has_heights):
+            has_angle = True
+        self.tabs.setTabVisible(0, has_angle)
+        self.tabs.setTabVisible(1, has_marks)
+        self.tabs.setTabVisible(2, has_heights)
+        # Ensure current tab is visible
+        cur = self.tabs.currentIndex()
+        if cur < 0 or not self.tabs.isTabVisible(cur):
+            for idx in (2, 0, 1, self.image_tab):
+                if self.tabs.isTabVisible(idx):
+                    self.tabs.setCurrentIndex(idx)
+                    break
+
     def on_show(self):
         old = self.recipes.currentData()
-        self.recipes.blockSignals(True)
-        self.recipes.clear()
+        if old is None:
+            saved = self.app.preferences.data.get("last_recipe")
+            if isinstance(saved, dict) and saved.get("recipe_id") and saved.get("revision"):
+                old = (saved["recipe_id"], saved["revision"])
+        query = self.recipe_search.text().strip().lower() if hasattr(self, "recipe_search") else ""
+        entries = []
         for recipe in self.library().recipes():
+            if query and query not in recipe["name"].lower():
+                continue
             for v in reversed(recipe["revisions"]):
                 if v["status"] == "archived":
                     continue
-                self.recipes.addItem(
+                is_released = v["status"] == "released"
+                label_text = (
                     f"{recipe['name']} · Rev.{v['revision']:03d} · "
-                    + ("正式版" if v["status"] == "released" else "草稿")
-                    + (" · 演示" if v["body"].get("example") else ""),
-                    (recipe["recipe_id"], v["revision"]),
+                    + ("已发布" if is_released else "草稿")
+                    + (" · 演示" if v["body"].get("example") else "")
                 )
+                entries.append((0 if is_released else 1, label_text, (recipe["recipe_id"], v["revision"])))
+        entries.sort(key=lambda item: item[0])
+        self.recipes.blockSignals(True)
+        self.recipes.clear()
+        for _, label_text, data in entries:
+            self.recipes.addItem(label_text, data)
         i = next(
             (i for i in range(self.recipes.count()) if self.recipes.itemData(i) == old),
-            0,
+            0 if self.recipes.count() else -1,
         )
         self.recipes.setCurrentIndex(i)
         self.recipes.blockSignals(False)
@@ -740,6 +839,10 @@ class RunCenter(QWidget):
     def select_recipe(
         self, rid, rev, *, mode="engineering", step=None, from_here=False, height_preview=False
     ):
+        if hasattr(self, "recipe_search") and self.recipe_search.text():
+            self.recipe_search.blockSignals(True)
+            self.recipe_search.clear()
+            self.recipe_search.blockSignals(False)
         self.on_show()
         index = next(
             (
@@ -755,6 +858,8 @@ class RunCenter(QWidget):
         self._from_here = from_here
         self._height_preview = height_preview
         self._checked = None
+        self._update_mode_badge()
+        self._update_tab_visibility()
         self.preview()
         self.invalidate(clear_confirmations=True)
 
@@ -773,13 +878,20 @@ class RunCenter(QWidget):
                 self.mode.blockSignals(True)
                 self.mode.setCurrentIndex(self.mode.findData("engineering"))
                 self.mode.blockSignals(False)
+            elif v["status"] == "released" and self.mode.currentData() == "engineering":
+                self.mode.blockSignals(True)
+                self.mode.setCurrentIndex(self.mode.findData("production"))
+                self.mode.blockSignals(False)
             self.version_label.setText(
                 f"Rev.{v['revision']:03d} · "
-                + ("正式版" if v["status"] == "released" else "草稿（可工程试运行）")
+                + ("已发布" if v["status"] == "released" else "草稿（配方测试）")
             )
             self.measure.configure(self._body, reset=True)
             self.marks.clear()
             self.heights.clear()
+            self.app.preferences.update(
+                last_recipe={"recipe_id": self._selection[0], "revision": self._selection[1]}
+            )
         else:
             self.measure.configure({"program_steps": []}, reset=True)
             self.marks.clear()
@@ -790,16 +902,67 @@ class RunCenter(QWidget):
         self.include_mip.setVisible(any(n["kind"] == "zstack" or
             n.get("params", {}).get("scan_mode") == "zstack" for n in nodes))
         self.include_mip.setChecked(True)
-        has_heights=bool(self._body and any(n["kind"]=="measure_heights" for _,n in flatten(self._body["program_steps"])))
-        if has_heights:self.tabs.setCurrentWidget(self.heights)
-        elif self.tabs.currentWidget() is self.heights:self.tabs.setCurrentWidget(self.measure)
+        has_heights = any(n["kind"] == "measure_heights" for n in nodes)
+        self._update_tab_visibility()
+        if has_heights:
+            self.tabs.setCurrentWidget(self.heights)
+        elif self.tabs.currentWidget() is self.heights and self.tabs.isTabVisible(0):
+            self.tabs.setCurrentWidget(self.measure)
+        self._update_mode_badge()
         self.preview()
         self.invalidate(clear_confirmations=True)
+
+    def _describe_measurement_summary(self, display):
+        nodes = [n for _, n in flatten(display.get("program_steps", []))]
+        heights = [n for n in nodes if n["kind"] == "measure_heights"]
+        angles = [n for n in nodes if n["kind"] == "measure_angle"]
+        marks = [n for n in nodes if n["kind"] in ("capture_upper", "capture_lower")]
+        lines = []
+        if self._height_preview and heights:
+            p = heights[0].get("params", {})
+            faces = int(p.get("surface_count", 3) or 3)
+            mode_txt = "Z-stack" if p.get("scan_mode") == "zstack" else "AF"
+            lines.append(f"当前位置单点试扫 · {faces} 面 · {mode_txt}")
+            lines.append("不移动 XY · 不计入发布依据")
+        elif heights:
+            p = heights[0].get("params", {})
+            faces = int(p.get("surface_count", 3) or 3)
+            mode_txt = "Z-stack" if p.get("scan_mode") == "zstack" else "AF"
+            xy_mode = p.get("xy_mode", "motorized")
+            face_name = "三面" if faces == 3 else "两面"
+            if xy_mode == "current":
+                lines.append(f"{face_name}高度扫描 · {mode_txt} · 固定当前位置")
+                lines.append(f"1 个位置 · {faces} 个测量面")
+            else:
+                pts = len(p.get("points_um", []) or [])
+                lines.append(f"{face_name}高度扫描 · {mode_txt} · 四点预测")
+                lines.append(f"{pts} 个视野 · {faces} 个测量面")
+        elif angles:
+            p = angles[0].get("params", {})
+            mode_txt = "Z-stack" if p.get("scan_mode") == "zstack" else "AF"
+            pts = len(p.get("points_um", []) or [])
+            extra = " + Mark 采图" if marks else ""
+            lines.append(f"平面测角{extra} · {mode_txt}")
+            lines.append(f"{pts} 个测角点 · {len(nodes)} 个步骤")
+        elif marks:
+            lines.append(f"Mark 采图 · {len(marks)} 次采图 · {len(nodes)} 个步骤")
+        else:
+            scope_txt = "仅测试选中步骤/起点" if self._scope else "完整流程"
+            lines.append(f"{len(nodes)} 个动作 · {scope_txt}")
+        if any(
+            n["kind"] in ("autofocus", "measure_angle", "measure_heights")
+            and n["params"].get("scan_mode", "af") == "af"
+            and n["params"].get("af_photo")
+            for n in nodes
+        ):
+            lines.append("含 AF 后共聚焦单帧采集")
+        return "\n".join(lines)
 
     def preview(self):
         self.steps.clear()
         self._tree_items = {}
         if not self._body:
+            self.summary.setText("")
             return
 
         def add(nodes, parent=None):
@@ -817,19 +980,7 @@ class RunCenter(QWidget):
         except ValueError:
             display = self._body
         add(display["program_steps"])
-        self.summary.setText(
-            f"{len(list(flatten(self._body['program_steps'])))} 个动作 · "
-            + ("当前位置单点试扫 · 不移动 XY · 不计入放行" if self._height_preview else
-               "仅测试选中步骤/起点" if self._scope else "完整流程")
-            + "\n设备绝对坐标 · XY/Z µm · Rx/Ry µrad"
-        )
-        if any(
-            n["kind"] in ("autofocus", "measure_angle", "measure_heights")
-            and n["params"].get("scan_mode", "af") == "af"
-            and n["params"].get("af_photo")
-            for _, n in flatten(display["program_steps"])
-        ):
-            self.summary.setText(self.summary.text() + "\n含 AF 后共聚焦单帧采集")
+        self.summary.setText(self._describe_measurement_summary(display))
         self.measure.configure(display)
 
     def clear_scope(self):
@@ -968,12 +1119,27 @@ class RunCenter(QWidget):
             }
         )
 
-    def notice(self, text, action=None, caption=None):
+    def notice(self, text, action=None, caption=None, *, alert=False):
         self.status.setText(text)
         self._next_action_cb = action
         self.next_action.setVisible(action is not None)
         if caption:
             self.next_action.setText(caption)
+        if hasattr(self, "alert_banner"):
+            if alert:
+                self.alert_text.setText(text)
+                self.alert_action.setVisible(action is not None)
+                if caption:
+                    self.alert_action.setText(caption)
+                self.alert_banner.show()
+            else:
+                self.alert_banner.hide()
+
+    def cancel_auto_start(self):
+        self._auto_start_token = None
+        self._auto_start_interactive = False
+        self._auto_start_gen = None
+        self.refresh_enabled()
 
     def edit_selected(self):
         page = self.app.pages["recipes"]
@@ -989,27 +1155,28 @@ class RunCenter(QWidget):
 
     def explain(self, error):
         text = str(error)
-        if "样品" in text or "操作员" in text:
+        if "样品" in text or "产品" in text or "操作员" in text:
             control = (
                 self.app.sample_edit
                 if not self.app.sample_edit.text().strip()
                 else self.app.operator_edit
             )
-            self.notice(text, control.setFocus, "填写样品 / 操作员")
+            self.notice(text, control.setFocus, "填写产品编号 / 操作员", alert=True)
         elif "目录" in text:
-            self.notice(text, self.choose_output, "选择图像目录")
+            self.notice(text, self.choose_output, "选择输出目录", alert=True)
         elif "已放行" in text or "正式版本" in text or "正式运行" in text:
             self.notice(
                 text,
                 lambda: self.mode.setCurrentIndex(self.mode.findData("engineering")),
-                "切换工程试运行",
+                "切换测试配方模式",
+                alert=True,
             )
         elif any(
-            word in text for word in ("连接", "服务", "模拟设备", "接口", "不支持")
+            word in text for word in ("连接", "服务", "模拟设备", "接口", "不支持", "恢复", "核验")
         ):
-            self.notice(text, lambda: self.app.navigate("device"), "打开设备与手动操作")
+            self.notice(text, lambda: self.app.navigate("device"), "前往设备页面", alert=True)
         else:
-            self.notice(text, self.edit_selected, "编辑当前配方参数")
+            self.notice(text, self.edit_selected, "前往配方修改", alert=True)
 
     def invalidate(self, *_, clear_confirmations=False):
         # A terminal verdict belongs to the completed run, not the next task.
@@ -1018,10 +1185,13 @@ class RunCenter(QWidget):
             self.measure.configure(self._body or {"program_steps": []}, reset=True)
             self.marks.clear()
             self.heights.clear()
-            self.reset_result("任务条件已变化；上一轮结果请在“结果与追溯”查看。")
+            self.reset_result("任务条件已变化；上一轮结果请在“记录”查看。")
         from ..action_feedback import cancel_pending
 
         cancel_pending(self)
+        self._auto_start_token = None
+        self._auto_start_interactive = False
+        self._auto_start_gen = None
         self._checked = None
         if hasattr(self, "path_confirm"):
             if clear_confirmations:
@@ -1029,16 +1199,14 @@ class RunCenter(QWidget):
             if clear_confirmations is True:
                 self.load_confirm.setChecked(False)
         if hasattr(self, "status"):
-            self.notice(
-                "可先勾选人工确认；点击“启动任务”会检查尚缺条件，不会盲目发送动作。"
-            )
+            self.notice("就绪：点击“开始测量”自动检查并启动。")
         self.refresh_enabled()
 
     def _ready_then(self, callback):
         w = self.app.workflow
         if self.app.device_ready():
             return True
-        self.notice("正在只读检查设备就绪；不移动设备、不重新加载实验。")
+        self.notice("正在检查设备就绪状态（只读，不移动设备）…")
         w.verify_ready()
         from ..action_feedback import defer_read
 
@@ -1046,36 +1214,52 @@ class RunCenter(QWidget):
             if self.app.device_ready():
                 callback()
             else:
-                self._auto_start_token = None
+                self.cancel_auto_start()
                 self.notice(
-                    "设备状态尚未通过检查。请查看事件日志；无 XY 的设备请在设备页选择仅 Z 模式。",
+                    "设备状态尚未通过检查。请查看日志；无 XY 设备请在设备页选择仅 Z 模式。",
                     lambda: self.app.navigate("device"),
-                    "检查设备连接与轴配置",
+                    "检查设备连接",
+                    alert=True,
                 )
 
         if not defer_read(self.app, self, after, self.fingerprint, self.notice):
             after()
         return False
 
+    @staticmethod
+    def _check_output_dir(target: Path):
+        import os
+
+        probe = target
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        if not probe.exists() or not probe.is_dir() or not os.access(probe, os.W_OK):
+            raise ValueError(f"输出目录不可写：{target}")
+
     def preflight(self):
         try:
             w = self.app.workflow
             if not self._selection:
-                self._auto_start_token = None
+                self.cancel_auto_start()
                 self.notice(
                     "尚未选择配方。请先新建或选择配方。",
                     self.edit_selected,
                     "打开配方管理",
+                    alert=True,
                 )
                 return
             if not w:
-                self._auto_start_token = None
+                self.cancel_auto_start()
                 self.notice(
-                    "尚未连接设备。人工确认可先填写，执行检查需要连接。",
+                    "尚未连接设备。请先连接现场设备，或点击“离线演示”。",
                     lambda: self.app.navigate("device"),
-                    "连接设备 / 选择离线演示",
+                    "连接设备",
+                    alert=True,
                 )
                 return
+            if self.app.locked():
+                self.cancel_auto_start()
+                raise ValueError("设备处于待核验恢复锁状态，请先到“设备”页核实并解除恢复锁。")
             from ..action_feedback import defer_read
 
             if defer_read(
@@ -1099,10 +1283,12 @@ class RunCenter(QWidget):
                 or target.resolve().is_relative_to(self.app.data_root.resolve())
             ):
                 raise ValueError("图像目录须为运行记录目录之外的绝对路径")
+            self._check_output_dir(target)
             if not self._ready_then(self.preflight):
                 return
             token = self.fingerprint()
-            self.notice("正在执行只读检查，请稍候。")
+            self.notice("正在检查…")
+            self.current_action.setText("当前动作：正在检查…")
 
             def read(d):
                 from math import isfinite
@@ -1134,8 +1320,67 @@ class RunCenter(QWidget):
 
             w.read_only("program_preflight", read)
         except (ValueError, RuntimeError, TypeError) as e:
-            self._auto_start_token = None
+            self.cancel_auto_start()
             self.explain(e)
+
+    def _confirm_start_dialog(self, plan) -> bool:
+        from PySide6.QtWidgets import QMessageBox
+
+        rec = self.library().find(self._selection[0]) if self._selection else None
+        name = rec["name"] if rec else "未命名配方"
+        rev = self._selection[1] if self._selection else 0
+        mode_names = {
+            "production": "日常测量",
+            "engineering": "配方测试（现场设备）",
+            "simulation": "离线演示（模拟设备）",
+        }
+        mode_txt = mode_names.get(self.mode.currentData(), self.mode.currentData())
+        nodes = [n for _, n in flatten(plan.steps)]
+        pts = []
+        surfaces = None
+        for n in nodes:
+            if n["kind"] == "measure_heights":
+                surfaces = int(n["params"].get("surface_count", 3) or 3)
+            for row in n.get("params", {}).get("points_um", []) or []:
+                try:
+                    pts.append((float(row[0]), float(row[1])))
+                except (ValueError, TypeError, IndexError):
+                    pass
+        lines = [
+            f"配方：{name} (Rev.{rev:03d})",
+            f"模式：{mode_txt}",
+            f"产品编号：{self.app.sample_edit.text().strip()}",
+        ]
+        if pts:
+            xs = [x for x, _ in pts]
+            ys = [y for _, y in pts]
+            lines.append(f"测量点数：{len(pts)}")
+            lines.append(f"XY 范围：X {min(xs):g}~{max(xs):g} µm，Y {min(ys):g}~{max(ys):g} µm")
+        if surfaces is not None:
+            lines.append(f"测量面数：{surfaces}")
+        z_min = plan.common.get("z_min_um")
+        z_max = plan.common.get("z_max_um")
+        safe_z = plan.common.get("safe_z_um")
+        if z_min is not None and z_max is not None:
+            lines.append(f"允许 Z 范围：{z_min:g} ~ {z_max:g} µm")
+        if safe_z is not None:
+            lines.append(f"安全转场 Z：{safe_z:g} µm")
+        lines.append("")
+        lines.append("请确认装夹、物镜、运动路径及允许 Z 范围安全，且所选 ZEN 实验不会自动换物镜或恢复未知位置。")
+
+        self.current_action.setText("当前动作：等待安全确认")
+        box = QMessageBox(
+            QMessageBox.Question,
+            "确认开始测量",
+            "\n".join(lines),
+            QMessageBox.Ok | QMessageBox.Cancel,
+            self,
+        )
+        box.button(QMessageBox.Ok).setText("确认开始")
+        box.button(QMessageBox.Cancel).setText("取消")
+        box.setDefaultButton(QMessageBox.Cancel)
+        box.setEscapeButton(QMessageBox.Cancel)
+        return box.exec() == QMessageBox.Ok
 
     def on_rpc_result(self, tag, value):
         if (
@@ -1144,36 +1389,48 @@ class RunCenter(QWidget):
             and self.app.workflow is not None
             and value["token"] == self.fingerprint()
             and value["device"] == id(self.app.workflow.device)
+            and value.get("generation") == getattr(self.app.workflow, "action_generation", 0)
         ):
             self._checked = value
-            self.notice("设备检查通过；完成两项人工确认后即可启动。")
+            self.notice("只读检查通过。")
             self.refresh_enabled()
             if getattr(self, "_auto_start_token", None) == value["token"]:
                 from PySide6.QtWidgets import QApplication
 
+                interactive = bool(getattr(self, "_auto_start_interactive", False))
+                expected_gen = getattr(self, "_auto_start_gen", None)
                 self._auto_start_token = None
+                self._auto_start_interactive = False
+                self._auto_start_gen = None
+                if expected_gen is not None and expected_gen != getattr(
+                    self.app.workflow, "action_generation", 0
+                ):
+                    self.notice("设备状态已变化，已取消自动启动。")
+                    return
                 if QApplication.activeModalWidget() is not None:
                     self.notice(
                         "正在编辑对话框参数，已取消自动启动；编辑完成后请重新点击。"
                     )
                     return
                 if getattr(self, "_auto_start_visible", False) and not self.isVisible():
-                    self.notice("已离开运行中心，未启动任务。")
+                    self.notice("已离开测量页面，未启动任务。")
                     return
-                self.start()
+                self.start(interactive=interactive)
 
     def on_rpc_error(self, tag, error):
         if tag == "program_preflight":
             self._checked = None
-            self._auto_start_token = None
+            self.cancel_auto_start()
             self.explain(error)
 
-    def start(self):
+    def start(self, *, interactive=False):
         try:
             w = self.app.workflow
             if not self._selection:
-                self.notice("请先选择或新建配方。", self.edit_selected, "打开配方管理")
+                self.notice("请先选择或新建配方。", self.edit_selected, "打开配方管理", alert=True)
                 return
+            if self.app.locked():
+                raise ValueError("设备处于待核验恢复锁状态，请先到“设备”页核实并解除恢复锁。")
             p = self.build_plan()
             missing = []
             if not w:
@@ -1182,17 +1439,18 @@ class RunCenter(QWidget):
                 missing.append("填写样品 / 批次编号")
             if not self.app.operator_edit.text().strip():
                 missing.append("填写操作员")
-            if not self.path_confirm.isChecked():
-                missing.append("人工核对装夹、运动路径及允许 Z 范围")
-            if not self.load_confirm.isChecked():
-                missing.append("人工核对实验不会换物镜或恢复未知位置")
+            if not interactive:
+                if not self.path_confirm.isChecked():
+                    missing.append("人工核对装夹、运动路径及允许 Z 范围")
+                if not self.load_confirm.isChecked():
+                    missing.append("人工核对实验不会换物镜或恢复未知位置")
             if missing:
                 if not w:
                     action = lambda: self.app.navigate("device")
-                    caption = "连接设备 / 选择离线演示"
+                    caption = "连接设备 / 离线演示"
                 elif not self.app.sample_edit.text().strip():
                     action = self.app.sample_edit.setFocus
-                    caption = "填写样品 / 批次"
+                    caption = "填写产品编号"
                 elif not self.app.operator_edit.text().strip():
                     action = self.app.operator_edit.setFocus
                     caption = "填写操作员"
@@ -1211,24 +1469,59 @@ class RunCenter(QWidget):
                     + (chr(10) + "• ").join(missing),
                     action,
                     caption,
+                    alert=True,
                 )
+                return
+            token = self.fingerprint()
+            if getattr(self, "_auto_start_token", None) == token:
                 return
             from ..action_feedback import defer_read
 
-            if defer_read(self.app, self, self.start, self.fingerprint, self.notice):
+            if defer_read(
+                self.app,
+                self,
+                lambda: self.start(interactive=interactive),
+                self.fingerprint,
+                self.notice,
+            ):
                 return
             c = self._checked
             if (
                 not c
-                or c["token"] != self.fingerprint()
+                or c["token"] != token
                 or c["device"] != id(w.device)
                 or c.get("generation") != getattr(w, "action_generation", 0)
                 or not self.app.device_ready()
             ):
-                self._auto_start_token = self.fingerprint()
+                self._auto_start_token = token
+                self._auto_start_interactive = bool(interactive)
+                self._auto_start_gen = getattr(w, "action_generation", 0)
                 self._auto_start_visible = self.isVisible()
                 self.preflight()
                 return
+            if interactive and not (
+                self.path_confirm.isChecked() and self.load_confirm.isChecked()
+            ):
+                if not self._confirm_start_dialog(p):
+                    self.notice("已取消本次测量。")
+                    self.current_action.setText("当前动作：等待开始")
+                    return
+                # Re-verify snapshot & device state after modal confirmation.
+                if (
+                    self.app.workflow is not w
+                    or w.busy
+                    or self.app.locked()
+                    or self.fingerprint() != token
+                    or c.get("generation") != getattr(w, "action_generation", 0)
+                ):
+                    self.notice("确认期间参数或设备状态已变化，请重新点击开始测量。", alert=True)
+                    return
+                self.path_confirm.blockSignals(True)
+                self.load_confirm.blockSignals(True)
+                self.path_confirm.setChecked(True)
+                self.load_confirm.setChecked(True)
+                self.path_confirm.blockSignals(False)
+                self.load_confirm.blockSignals(False)
             self.measure.configure(self._body, reset=True)
             self.marks.clear()
             self.heights.clear()
@@ -1433,14 +1726,14 @@ class RunCenter(QWidget):
         self.start_button.setEnabled(True)
         name = "" if busy else "primary"
         if self.start_button.objectName() != name:
-            self.start_button.setText("任务运行中…" if busy else "启动任务")
+            self.start_button.setText("测量执行中…" if busy else "▶ 开始测量")
             self.start_button.setObjectName(name)
             self.start_button.style().unpolish(self.start_button)
             self.start_button.style().polish(self.start_button)
         self.start_button.setToolTip(
-            "任务正在运行；需要中止请点“停止后续步骤”。"
+            "测量正在执行；需要中止请点顶部“停止后续步骤”。"
             if busy
-            else "点击后列出尚缺条件；条件齐备时自动做只读检查，再启动。"
+            else "点击后自动执行只读检查与安全确认，通过后开始测量。"
         )
         self.refresh_identity()
         self.refresh_guide()

@@ -124,6 +124,12 @@ def sanitize(value):
             saved_layout['task_collapsed'] = collapsed
         if saved_layout:
             result['run_layout'] = saved_layout
+    last_recipe = value.get('last_recipe', {})
+    if isinstance(last_recipe, dict):
+        rid = text(last_recipe.get('recipe_id'))
+        rev = last_recipe.get('revision')
+        if rid is not None and type(rev) is int and rev >= 1:
+            result['last_recipe'] = {'recipe_id': rid, 'revision': rev}
     return result
 
 
