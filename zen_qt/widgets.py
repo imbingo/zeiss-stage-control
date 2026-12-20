@@ -57,7 +57,7 @@ class Card(QFrame):
     def __init__(self, title=None, trailing=None):
         super().__init__()
         self.setObjectName("card")
-        self._lay = vbox(self, spacing=8, margins=(14, 12, 14, 12))
+        self._lay = vbox(self, spacing=6, margins=(10, 8, 10, 8))
         if title is not None:
             head = QWidget()
             head.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -310,8 +310,8 @@ class LogDock(QTabWidget):
     def __init__(self, app):
         super().__init__()
         self.app = app
-        self.setFixedHeight(144)
-        self.collapsed = False
+        self.collapsed = True
+        self.setFixedHeight(32)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(2000)
@@ -327,17 +327,18 @@ class LogDock(QTabWidget):
         corner = QWidget()
         corner_lay = hbox(corner, spacing=6, margins=(0, 0, 8, 0))
         corner_lay.addStretch(1)
-        self.fold_button = QPushButton('收起日志', clicked=self.toggle_fold)
+        self.fold_button = QPushButton('展开日志', clicked=self.toggle_fold)
         corner_lay.addWidget(self.fold_button)
         for text, fn in (("刷新", self.refresh_tab), ("复制", self.copy_current),
                          ("导出诊断包…", app.export_diagnostic_bundle)):
             corner_lay.addWidget(QPushButton(text, clicked=fn))
         self.setCornerWidget(corner)
         self.currentChanged.connect(lambda *_: self.refresh_tab())
+        self.refresh_fold_title()
 
     def toggle_fold(self):
         self.collapsed = not self.collapsed
-        self.setFixedHeight(36 if self.collapsed else 144)
+        self.setFixedHeight(32 if self.collapsed else 144)
         self.refresh_fold_title()
 
     def refresh_fold_title(self):

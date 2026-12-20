@@ -689,7 +689,7 @@ def save_height_mip_overlay(
 
 
 def save_gaussian_result(
-    folder, fit_result, *, pixels=None, z_um=None, mip=None, overlay_png=None
+    folder, fit_result, *, pixels=None, z_um=None, mip=None, overlay_png=None, include_mip=True
 ):
     """Persist ROI CSV, JSON summary, MIP fusion TIFF, height+MIP overlay PNG and numpy arrays atomically."""
     import csv
@@ -700,9 +700,9 @@ def save_gaussian_result(
     overlay_file = None
     if pixels is not None:
         np.save(folder / "images_zyx.npy", np.asarray(pixels), allow_pickle=False)
-        if mip is None:
+        if include_mip and mip is None:
             mip = compute_mip(pixels)
-    if mip is not None:
+    if include_mip and mip is not None:
         mip_info = save_mip_tiff(
             folder / "mip.tif",
             mip,

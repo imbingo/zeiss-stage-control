@@ -119,7 +119,7 @@ def scan_runs(data_root):
                 'capture_complete': kind == 'mark' and status.get('state') == 'complete',
                 'pair_complete': bool(capture.get('status', {}).get('pair_complete')),
                 "stage": status.get("failure_stage", ""), "recipe": recipe, "result": result,
-                "session": session, "n_images": (len(sequence.get('images',[])) + sum(s.get('planes',0) for s in sequence.get('stacks',[])) + sum(len(_load_json(Path(c['record_path'])/'capture.json').get('images',{})) for c in sequence.get('captures',[]) if c.get('record_path'))
+                "session": session, "n_images": (len(sequence.get('images',[])) + len(sequence.get('af_photos',[])) + sum(s.get('planes',0) for s in sequence.get('stacks',[])) + sum(len(_load_json(Path(c['record_path'])/'capture.json').get('images',{})) for c in sequence.get('captures',[]) if c.get('record_path'))
                                                   if kind=='sequence' else len(capture.get('images', {}))),
                 'sequence':sequence,
                 'capture': capture,

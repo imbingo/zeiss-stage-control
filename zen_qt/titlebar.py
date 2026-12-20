@@ -84,12 +84,12 @@ def build_titlebar(window):
     window.setWindowFlag(Qt.FramelessWindowHint, True)
     bar = QFrame()
     bar.setObjectName("topbar")
-    bar.setFixedHeight(48)
-    layout = hbox(bar, spacing=12, margins=(16, 0, 4, 0))
+    bar.setFixedHeight(40)
+    layout = hbox(bar, spacing=8, margins=(12, 0, 4, 0))
     title = QLabel("LSM测量工作站")
     title.setObjectName("brand")
     layout.addWidget(title)
-    version = QLabel("2.15.0")
+    version = QLabel("2.17.0")
     version.setObjectName("muted")
     layout.addWidget(version)
     window.conn_chip = StatusText("未连接")
@@ -118,7 +118,7 @@ def build_titlebar(window):
     for key in ("X", "Y", "Z", "物镜"):
         layout.addWidget(QLabel(key))
         value = QLabel("—")
-        value.setMinimumWidth(35)
+        value.setMinimumWidth(28)
         value.setStyleSheet("font-family:Consolas; font-weight:600;")
         value.setToolTip("设备读回位置 · XYZ 单位 µm；物镜为转盘位置，仅只读")
         window.read_labels[key] = value
@@ -131,7 +131,6 @@ def build_titlebar(window):
     window.stop_button.setToolTip(
         "软件停止（Esc）：不再下发后续步骤，当前设备动作会执行完。不是硬件急停。"
     )
-    window.stop_button.setShortcut("Esc")
     window.stop_button.clicked.connect(window.stop)
     layout.addWidget(window.stop_button)
     for text, tip, fn in [
@@ -147,9 +146,9 @@ def build_titlebar(window):
     ]:
         button = QPushButton(text)
         button.setToolTip(tip)
-        button.setFixedSize(32, 32)
+        button.setFixedSize(28, 28)
         button.setStyleSheet(
-            "border:none; border-radius:4px; font-size:17px; padding:0;"
+            "border:none; border-radius:4px; font-size:16px; padding:0;"
         )
         button.clicked.connect(fn)
         layout.addWidget(button)

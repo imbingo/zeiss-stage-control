@@ -113,6 +113,23 @@ def sanitize(value):
     session = value.get('session', {})
     if isinstance(session, dict):
         result['session'] = {k: v for k in ('sample', 'operator') if (v := text(session.get(k))) is not None}
+    run_layout = value.get('run_layout', {})
+    if isinstance(run_layout, dict):
+        saved_layout = {}
+        width = run_layout.get('task_width')
+        if type(width) is int and 200 <= width <= 600:
+            saved_layout['task_width'] = width
+        collapsed = run_layout.get('task_collapsed')
+        if type(collapsed) is bool:
+            saved_layout['task_collapsed'] = collapsed
+        if saved_layout:
+            result['run_layout'] = saved_layout
+    last_recipe = value.get('last_recipe', {})
+    if isinstance(last_recipe, dict):
+        rid = text(last_recipe.get('recipe_id'))
+        rev = last_recipe.get('revision')
+        if rid is not None and type(rev) is int and rev >= 1:
+            result['last_recipe'] = {'recipe_id': rid, 'revision': rev}
     return result
 
 
