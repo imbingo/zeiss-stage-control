@@ -171,7 +171,7 @@ class HardwareTestSession:
         self.append({'event':'stop_requested','at':utc_now(),'operation_id':self.running_id,
                      'note':'仅请求停止等待/后续动作；同步 RPC 可能仍在执行，不代表设备停止'})
 
-    def execute(self, key, parameters=None, *, confirmed=False, timeout_s=60, stop=None):
+    def execute(self, key, parameters=None, *, confirmed=False, timeout_s=60, stop=None, relative=None):
         if not self._gate.acquire(blocking=False):raise RuntimeError('已有单步调用，禁止并发')
         identity=uuid4().hex;self.running_id=identity;started=monotonic()
         operation=OPERATIONS.get(key)
@@ -182,6 +182,8 @@ class HardwareTestSession:
                 'parameter_labels':{f.name:f.label for f in operation.fields} if operation else {},
                 'writes':bool(operation and operation.writes),'may_move':bool(operation and operation.may_move),
                 'recovery_required':False,'rpc_trace':[]}
+        if relative is not None:
+            report['relative_xy'] = safe(relative.evidence())
         if report['writes']:
             report.update(command_stage='本地检查', dispatch='未发送本次指令')
         run=None;old_timeout=None;had_timeout=False;device=None
@@ -213,6 +215,12 @@ class HardwareTestSession:
                 report['pre_write_state']=verify_completion(device,'readiness',{},min(2,timeout),stop)
                 self.uncertain=False
 
+            if relative is not None:
+                if key != 'move_xy':
+                    raise ValueError('相对预览仅用于 XY 单步')
+                report['command_stage'] = '复核相对运动起点'
+                device._timeout = min(timeout, 2)
+                relative.check(device, p)
             if stop and stop.is_set():
                 raise InterruptedError('已取消，未发送本次指令')
             if operation.may_move and not operation.is_stop:
@@ -228,6 +236,8 @@ class HardwareTestSession:
                 write_json(run/'status.json',{'kind':'hardware_test','state':'running','recovery_required':True,
                                               'result_valid':False,'started_at':report['started_at'],'failure_stage':operation.title})
                 report['recovery_required']=True
+            if relative is not None and stop and stop.is_set():
+                raise InterruptedError("已取消，未发送本次指令")
             if operation.writes:
                 report.update(command_stage='调用设备接口', dispatch='已进入调用，设备是否执行待核验')
             if key == 'diagnose_xy' and self.simulated:

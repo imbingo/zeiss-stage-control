@@ -443,13 +443,14 @@ class Workflow:
             self._save_capabilities()
         self._launch(action,kind="read_only")
 
-    def run_hardware_test(self, session, operation, parameters, *, confirmed=False, timeout_s=60):
+    def run_hardware_test(self, session, operation, parameters, *, confirmed=False, timeout_s=60, relative=None):
         """Use the same device task gate as both production measurement flows."""
         if session.library is None or session.library.device is not self.device:
             raise ValueError("测试会话与当前设备不一致，请重新绑定")
         def action():
             try:
-                report=session.execute(operation,parameters,confirmed=confirmed,timeout_s=timeout_s,stop=self._stop)
+                extra = {'relative':relative} if relative is not None else {}
+                report=session.execute(operation,parameters,confirmed=confirmed,timeout_s=timeout_s,stop=self._stop, **extra)
             except Exception as error:
                 from zen_hardware.rpc_diagnostics import diagnostic_from_error
                 from zen_hardware.library import safe
