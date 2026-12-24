@@ -174,7 +174,7 @@ class GatewayDevice(GatewayMarkMixin, GatewayControlsMixin, RpcDiagnosticsMixin)
         reply = self._xy_rpc("GetPosition", SimpleStageServiceGetPositionRequest())
         return reply.x, reply.y
 
-    def motion_state(self):
+    def read_motion_feedback(self):
         if not self.xy_enabled:
             raise RuntimeError("无 XY 单点采图模式不提供 XY 操作")
         from zen_api.hardware.v1.stage_service_pb2 import StageServiceGetStageMotionStateRequest
@@ -193,14 +193,70 @@ class GatewayDevice(GatewayMarkMixin, GatewayControlsMixin, RpcDiagnosticsMixin)
             states.STAGE_MOTION_STATE_ERROR: Motion.ERROR,
         }.get(reply.state, Motion.UNKNOWN)
 
+    def read_stage_state(self):
+        if not self.xy_enabled:
+            raise RuntimeError("无 XY 模式不查询载台")
+        from zen_api.hardware.v1.stage_service_pb2 import StageServiceGetStageStateRequest
+        from .xy_diagnostics import enum_details
+        reply = self._rpc("zen_api.hardware.v1.StageService.GetStageState",
+                          self._stage.GetStageState, StageServiceGetStageStateRequest(),
+                          timeout=self._timeout)
+        info = enum_details(reply)
+        if getattr(self, "_rpc_trace", None):
+            self._rpc_trace[-1].update(info)
+        return info
+
+    def motion_state(self):
+        """Effective motion interlock. Keep raw, independent RPCs available for diagnostics."""
+        import grpc
+        from time import monotonic
+        self.xy_block_reason = ""
+        self.stage_feedback = {}
+        self.last_xy_motion = {}
+        original = self._timeout
+        deadline = monotonic() + original
+        try:
+            self.stage_feedback = self.read_stage_state()
+            self._timeout = deadline - monotonic()
+            if self._timeout <= 0:
+                raise TimeoutError("载台状态核验超时")
+            motion = self.read_motion_feedback()
+        except (grpc.RpcError, TimeoutError) as error:
+            self.xy_block_reason = f"载台状态未核验：{error}"
+            return Motion.UNKNOWN
+        finally:
+            self._timeout = original
+        code = self.stage_feedback['raw_state']
+        if code != 3:
+            self.xy_block_reason = {
+                5: "ZEN 报告载台需要初始化，绝对坐标可能不可靠；请核对设备配置，未自动初始化",
+                4: "载台正在初始化，请等待设备端完成",
+                2: "载台报告设备错误，请在 ZEN 检查",
+            }.get(code, "载台状态未明确正常，请执行 XY 载台只读诊断")
+            self.xy_block_reason += " · " + self.stage_feedback['enum_name']
+            return Motion.ERROR if code == 2 else Motion.UNKNOWN
+        if motion is not Motion.IDLE:
+            self.xy_block_reason = {Motion.ERROR:"XY 运动错误", Motion.MOVING:"XY 正在运动"}.get(
+                motion, "XY 运动反馈未指定或未知") + " · " + self.last_xy_motion["enum_name"]
+        return motion
+
+    def require_xy_ready(self):
+        if self.xy_enabled and self.motion_state() is not Motion.IDLE:
+            raise ValueError(self.xy_block_reason or "XY 未空闲")
+
     def move_xy(self, x, y):
         if not self.xy_enabled:
             raise RuntimeError("无 XY 单点采图模式不提供 XY 操作")
         from google.protobuf.wrappers_pb2 import DoubleValue
         from zen_api.hardware.v1.simple_stage_service_pb2 import SimpleStageServiceMoveToRequest
 
-        self._xy_rpc("MoveTo", SimpleStageServiceMoveToRequest(
+        reply = self._xy_rpc("MoveTo", SimpleStageServiceMoveToRequest(
             x=DoubleValue(value=x), y=DoubleValue(value=y)))
+
+        changed = getattr(reply, "position_changed", None)
+        if getattr(self, "_rpc_trace", None):
+            self._rpc_trace[-1]["position_changed"] = changed
+        return changed
 
     def load_experiment(self, name):
         from zen_api.acquisition.v1beta.experiment_service_pb2 import ExperimentServiceLoadRequest

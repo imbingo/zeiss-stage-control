@@ -247,6 +247,8 @@ class HardwarePage(QWidget):
                     "moving": ("warn", "会运动"), "stop": ("bad", "停止请求")}
         k, text = kind_map[kind]
         self.op_kind.set_kind(k, text)
+        self.approved.setText("已核对装夹、运动路径及物镜间隙" if self.op.may_move and not self.op.is_stop else "我已知晓此操作会写入参数或移动设备")
+        self.approved.setVisible(self.op.writes and not self.op.is_stop)
         for field in self.op.fields:
             value = self.current_experiment_id if field.name == 'experiment_id' else self.field_values.get(
                 field.name, '10' if field.name == 'af_timeout_s' else '')
@@ -346,6 +348,23 @@ class HardwarePage(QWidget):
         if status == "failed":
             detail = " · ".join(filter(None, [report.get("command_stage"), detail,
                                              report.get("error", {}).get("message")]))
+        elif report["operation"] == "read_stage_state":
+            code = result.get("raw_state")
+            warning = code != 3
+            detail = {5:"ZEN 报告需要初始化，坐标基准待核实", 4:"正在初始化", 2:"载台错误",
+                      3:"载台正常，未核验运动状态"}.get(code, "状态不明")
+            detail += " · " + result.get("enum_name", "未取得")
+        elif report["operation"] in ("compare_xy", "move_xy"):
+            check = report.get("completion", {})
+            offset = result if report["operation"] == "compare_xy" else check.get("xy_deviation")
+            if report["operation"] == "compare_xy":
+                detail = "只读比较，未核验运动或坐标基准"
+            else:
+                changed = result.get("position_changed")
+                detail = f"位置变化回执 { {True:'是', False:'否'}.get(changed, '未提供') } · " + report.get("command_stage", "")
+            if offset:
+                detail += " · ΔX {dx_um:+.3f} ΔY {dy_um:+.3f} 距离 {distance_um:.3f} µm".format(**offset)
+                detail += "（≤1 µm）" if offset["within_tolerance"] else "（超出 1 µm）"
         elif report["operation"] == "diagnose_xy" and report.get("simulated"):
             detail = "模拟数据，未调用现场接口"
         elif report["operation"] in ("diagnose_xy", "read_xy_motion"):
@@ -356,7 +375,7 @@ class HardwarePage(QWidget):
             if checks:
                 state = checks.get("StageService.GetStageState", {}).get("enum_name", "未取得")
                 warning = warning or state != "STAGE_STATE_NORMAL" or result.get("partial")
-                detail += f" · 载台 {state}"
+                detail += " · ZEN 报告需要初始化，请核对坐标基准" if state == "STAGE_STATE_INITIALIZATION_NEEDED" else f" · 载台 {state}"
             detail += " · 仅供诊断，不解除互锁"
         caption = "失败" if status != "success" else ("待核验" if warning else "已返回")
         self.result_pill.set_kind("bad" if status != "success" else ("warn" if warning else "ok"), caption)

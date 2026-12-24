@@ -166,6 +166,7 @@ class SimulatedMarkDevice(SimulatedDevice):
         if operation == 'move_z':self.move_z(p['z_um']*1e-6);return {'target_z_m':self.z,'motion_completion_verified':False}
         if operation == 'stop_z':return {'simulated':True}
         if operation == 'read_xy':return {'xy_m':self.read_xy()}
+        if operation == 'read_stage_state':return {'enum_name':'SIMULATED_NORMAL','raw_state':3}
         if operation == 'read_xy_motion':return {'state':self.motion_state().value}
         if operation == 'move_xy':self.move_xy(p['x_um']*1e-6,p['y_um']*1e-6);return {'motion_completion_verified':False}
         if operation == 'read_optics':return {'positions':self.read_optics(),'turret_locked':False}

@@ -6,12 +6,12 @@ from threading import Event
 from . import Motion
 
 
-def verify_completion(device, operation, parameters, timeout_s, stop):
+def verify_completion(device, operation, parameters, timeout_s, stop, *, evidence=None):
     deadline = monotonic() + timeout_s
     waiter = stop or Event()
     previous = None
     stable = 0
-    observations = {}
+    observations = {} if evidence is None else evidence
     exp = parameters.get("experiment_id") or getattr(device, "_experiment_id", None)
     needs_status = operation in ("load_experiment", "af", "snap", "run_experiment") or (operation=="readiness" and bool(exp))
 
@@ -44,7 +44,7 @@ def verify_completion(device, operation, parameters, timeout_s, stop):
             if getattr(device, "xy_enabled", True):
                 state = read(device.motion_state)
                 if state not in (Motion.IDLE, Motion.MOVING):
-                    raise ValueError("XY 状态未知")
+                    raise ValueError(getattr(device, "xy_block_reason", "") or "XY 状态未知")
                 if state is not Motion.IDLE:
                     stable = 0
                     waiter.wait(0.02)
@@ -76,13 +76,12 @@ def verify_completion(device, operation, parameters, timeout_s, stop):
             if operation == "move_z":
                 target_ok = abs(z - parameters["z_um"] * 1e-6) <= 0.5e-6
             if operation == "move_xy":
-                target_ok = (
-                    xy is not None
-                    and hypot(
-                        xy[0] - parameters["x_um"] * 1e-6, xy[1] - parameters["y_um"] * 1e-6
-                    )
-                    <= 1e-6
-                )
+                from .positioning import xy_deviation
+                if xy is None:
+                    raise ValueError("缺少 XY 到位反馈")
+                deviation = xy_deviation((parameters["x_um"], parameters["y_um"]), xy)
+                observations["xy_deviation"] = deviation
+                target_ok = deviation["within_tolerance"]
             unchanged = (
                 previous is not None
                 and abs(z - previous[1]) <= 0.5e-6

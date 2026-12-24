@@ -158,7 +158,7 @@ class Workflow:
                 if recovery:
                     self._state("设备状态待确认")
                 elif self.xy_enabled and motion is not Motion.IDLE:
-                    self._state("设备状态待确认", detail="XY 未空闲，请在设备端检查后重新连接")
+                    self._state("设备状态待确认", detail=getattr(self.device, "xy_block_reason", "") or "XY 未空闲，请在设备端检查后重新连接")
                 else:
                     capabilities = getattr(self.device, "capabilities", None)
                     unimplemented = capabilities.unimplemented() if capabilities is not None else []
@@ -184,7 +184,7 @@ class Workflow:
                     status=reply.get('status',reply)
                     if status.get('is_experiment_running') is not False or status.get('is_acquisition_running') is not False:raise ValueError('实验/采集未明确空闲')
                 if self.xy_enabled:
-                    if self.device.motion_state() is not Motion.IDLE:raise ValueError('XY 未空闲')
+                    if self.device.motion_state() is not Motion.IDLE:raise ValueError(getattr(self.device, 'xy_block_reason', '') or 'XY 未空闲')
                     xy=self.device.read_xy()
                     if not all(map(isfinite,xy)):raise ValueError('XY 读回无效')
                     self.events.put(('xy',xy))
