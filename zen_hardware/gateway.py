@@ -183,6 +183,10 @@ class GatewayDevice(GatewayMarkMixin, GatewayControlsMixin, RpcDiagnosticsMixin)
         reply = self._rpc("zen_api.hardware.v1.StageService.GetStageMotionState", self._stage.GetStageMotionState,
             StageServiceGetStageMotionStateRequest(), timeout=self._timeout
         )
+        from .xy_diagnostics import enum_details
+        self.last_xy_motion = enum_details(reply)
+        if getattr(self, "_rpc_trace", None):
+            self._rpc_trace[-1].update(self.last_xy_motion)
         return {
             states.STAGE_MOTION_STATE_IDLE: Motion.IDLE,
             states.STAGE_MOTION_STATE_MOVING: Motion.MOVING,

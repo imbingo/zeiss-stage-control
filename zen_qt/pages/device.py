@@ -168,8 +168,10 @@ class DevicePage(QWidget):
             states = ["current", "todo", "todo", "todo"]
         elif self._last_preflight_data is None and not workflow.simulated:
             states = ["done", "current", "todo", "todo"]
+        elif not workflow.simulated and not (self._last_preflight_data.get("ok") if isinstance(self._last_preflight_data, dict) else self._last_preflight_data):
+            states = ["done", "bad", "todo", "todo"]
         else:
-            states = ["done", "done", "done", "done" if not self.app.locked() else "bad"]
+            states = ["done", "done", "done", "done" if self.app.device_ready() and not self.app.locked() else "bad"]
         self.steps.set_states(states)
 
     # ---- actions ----
@@ -192,7 +194,7 @@ class DevicePage(QWidget):
         def query(_device):
             checks = {}
             def report(key, state, detail):
-                checks[key] = {'state': state, 'ok': '失败' not in state,
+                checks[key] = {'state': state, 'ok': preflight.check_passed(key, state, xy_enabled),
                                'detail': detail}
             preflight.check_gateway(env, report, xy_enabled=xy_enabled)
             return {'ok': all(c['ok'] for c in checks.values()), 'checks': checks}
@@ -250,7 +252,10 @@ class DevicePage(QWidget):
         else:
             self._last_preflight_data = result
             ok = bool(result.get("ok")) if isinstance(result, dict) else bool(result)
-            self.preflight_pill.set_kind("ok" if ok else "warn", "通过" if ok else "部分失败")
+            checks = result.get("checks", {}) if isinstance(result, dict) else {}
+            failed = any("失败" in v.get("state", "") for v in checks.values() if isinstance(v, dict))
+            summary = "通过" if ok else ("部分失败" if failed else "待确认")
+            self.preflight_pill.set_kind("ok" if ok else "warn", summary)
             if isinstance(result, dict):
                 checks = result.get("checks") or result
                 lines = []
@@ -258,15 +263,15 @@ class DevicePage(QWidget):
                     if name == "ok":
                         continue
                     if isinstance(value, dict):
-                        state = "✓" if value.get("ok") else "✗"
+                        state = value.get("state", "待确认")
                         lines.append(f"{state} {name}: {value.get('detail', '')}")
                     else:
                         lines.append(f"· {name}: {value}")
-                self.preflight_summary.setText("通过" if ok else "存在失败项，见明细。")
+                self.preflight_summary.setText("通过" if ok else summary + "，见明细。")
                 self.preflight_detail.setText("\n".join(lines[:20]))
             else:
                 self.preflight_summary.setText(str(result))
-            self.app.log("ok" if ok else "warn", f"预检完成：{'通过' if ok else '部分失败'}")
+            self.app.log("ok" if ok else "warn", f"预检完成：{summary}")
         self._update_checks()
 
     def _scan_done(self, result, error):
@@ -308,6 +313,9 @@ class DevicePage(QWidget):
     def on_device_changed(self, workflow):
         self._last_preflight_data = None
         self._auto_preflight_done = False
+        self.preflight_detail.clear()
+        self.preflight_pill.set_kind("mute","未运行")
+        self.preflight_summary.setText("等待现场预检")
         self.services_list.setText('—')
         self.conn_labels['services'].setText('—')
 
