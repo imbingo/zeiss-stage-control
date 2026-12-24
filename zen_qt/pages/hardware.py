@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from zen_hardware.library import OPERATIONS, HardwareTestSession
+from .stage_monitor import StageMonitorMixin
 from .relative_step import RelativeStepMixin
 from zen_records import pending_recovery
 from .. import theme
@@ -18,7 +19,7 @@ from ..widgets import Card, Pill, hbox, label, note, vbox
 from .device import _page
 
 
-class HardwarePage(RelativeStepMixin, QWidget):
+class HardwarePage(StageMonitorMixin, RelativeStepMixin, QWidget):
     def __init__(self, app):
         super().__init__()
         self.app = app
@@ -140,6 +141,7 @@ class HardwarePage(RelativeStepMixin, QWidget):
     # ---- session / binding ----
 
     def new_session(self):
+        self.end_monitor()
         self.clear_relative()
         from ..action_feedback import defer_read
         if defer_read(self.app,self,self.new_session,lambda:id(self.app.workflow),self.result_info.setText):return
@@ -182,6 +184,7 @@ class HardwarePage(RelativeStepMixin, QWidget):
                 f"会话目录 {self.session.directory}\n绑定后单步调用与测量共用同一设备通道。")
 
     def on_device_changed(self, workflow):
+        self.end_monitor()
         self.clear_relative()
         self.current_experiment_id = ''
         self._experiment_device = None
@@ -216,7 +219,7 @@ class HardwarePage(RelativeStepMixin, QWidget):
         for key, op in OPERATIONS.items():
             groups.setdefault(op.group, []).append(op)
             if key == "read_xy":
-                groups[op.group].append(self.relative_op)
+                groups[op.group].extend((self.relative_op,self.monitor_op))
         self.tree.clear()
         for group, ops in groups.items():
             parent = QTreeWidgetItem([group])
@@ -229,6 +232,7 @@ class HardwarePage(RelativeStepMixin, QWidget):
             parent.setExpanded(True)
 
     def _select(self):
+        self.end_monitor()
         self.clear_relative()
         self.run_button.setText("执行")
         items = self.tree.selectedItems()
@@ -241,6 +245,8 @@ class HardwarePage(RelativeStepMixin, QWidget):
         if not items:
             return
         key = items[0].data(0, Qt.UserRole)
+        if key == self.monitor_op.key:
+            return self.setup_monitor()
         if key == self.relative_op.key:
             self.setup_relative()
             return
@@ -271,6 +277,8 @@ class HardwarePage(RelativeStepMixin, QWidget):
             self.form.addRow(field.label, entry)
 
     def run(self):
+        if self.op is self.monitor_op:
+            return self.toggle_monitor()
         if self.op is self.relative_op:
             return self.execute_relative()
         workflow = self.app.workflow
@@ -390,6 +398,11 @@ class HardwarePage(RelativeStepMixin, QWidget):
                 warning = warning or state != "STAGE_STATE_NORMAL" or result.get("partial")
                 detail += " · ZEN 报告需要初始化，请核对坐标基准" if state == "STAGE_STATE_INITIALIZATION_NEEDED" else f" · 载台 {state}"
             detail += " · 仅供诊断，不解除互锁"
+        if report['operation']=='initialize_stage':
+            self.init_owner = None
+            detail = report.get('comparison','未取得完整前后状态')+' · '+detail
+            if self.op is self.monitor_op:
+                self.stage_line.setText(detail + (' · 请重新示教坐标' if status=='success' else ''))
         caption = "失败" if status != "success" else ("待核验" if warning else "已返回")
         self.result_pill.set_kind("bad" if status != "success" else ("warn" if warning else "ok"), caption)
         text = f"{report.get('title', report.get('operation'))} · {detail or report.get('note', '详见日志')}"

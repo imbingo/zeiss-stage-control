@@ -143,6 +143,11 @@ def safe(value):
     return '<'+type(value).__name__+'>'
 
 
+# Deliberately excluded from OPERATIONS (batch and recipe catalogues).
+STAGE_INIT = Operation('initialize_stage','载台全轴初始化','位置',
+    (Field('model','载台型号'),Field('attestation','现场确认')),True,True,True)
+
+
 class HardwareTestSession:
     """Serialises commands and records BEGIN/RESULT even for failed validation."""
     def __init__(self, root):
@@ -174,7 +179,7 @@ class HardwareTestSession:
     def execute(self, key, parameters=None, *, confirmed=False, timeout_s=60, stop=None, relative=None):
         if not self._gate.acquire(blocking=False):raise RuntimeError('已有单步调用，禁止并发')
         identity=uuid4().hex;self.running_id=identity;started=monotonic()
-        operation=OPERATIONS.get(key)
+        operation=STAGE_INIT if key == STAGE_INIT.key else OPERATIONS.get(key)
         allowed={} if operation is None else {f.name:(parameters or {}).get(f.name,'') for f in operation.fields} if isinstance(parameters,dict) else {}
         report={'schema_version':1,'software_version':software_version(),'session_id':self.session_id,
                 'operation_id':identity,'operation':key if operation else 'unknown','title':operation.title if operation else '未知操作',
@@ -204,7 +209,17 @@ class HardwareTestSession:
             if stop and stop.is_set():raise InterruptedError('请求已取消，未发送设备请求')
             from zen_device_policy import manual_recovery_enabled
             self.uncertain=self.uncertain or bool(getattr(device,"_actions_unverified",False))
-            if (operation.may_move and not operation.is_stop and getattr(device, 'xy_enabled', True)
+            if operation is STAGE_INIT:
+                from .stage_init import check_before, init_marker
+                marker = init_marker(self.root,self.simulated)
+                if marker.exists():
+                    raise ValueError('上次初始化尚未核验，禁止重发。请在设备端核实后执行只读就绪校验')
+                if self.uncertain or p['attestation'] != '已按规程确认停稳及全行程安全':
+                    raise ValueError('存在未核验动作或未完成现场确认')
+                report['command_stage']='初始化前只读核验'
+                device._timeout=min(1,timeout)
+                check_before(device,report,stop,min(started+timeout,started+5))
+            elif (operation.may_move and not operation.is_stop and getattr(device, 'xy_enabled', True)
                     and hasattr(device, 'require_xy_ready')):
                 report['command_stage']='写入前状态核验'
                 device._timeout=min(3, timeout)
@@ -236,6 +251,12 @@ class HardwareTestSession:
                 write_json(run/'status.json',{'kind':'hardware_test','state':'running','recovery_required':True,
                                               'result_valid':False,'started_at':report['started_at'],'failure_stage':operation.title})
                 report['recovery_required']=True
+            if operation is STAGE_INIT:
+                from .stage_init import initialize
+                write_json(marker, {'operation_id': identity, 'started_at':report['started_at']})
+                initialize(device,report,stop,started+timeout)
+                marker.unlink()
+                return report
             if relative is not None and stop and stop.is_set():
                 raise InterruptedError("已取消，未发送本次指令")
             if operation.writes:

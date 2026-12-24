@@ -61,7 +61,7 @@ class WorkbenchWindow(QMainWindow):
         self._live_z = None
         self._live_xy = None
 
-        self.setWindowTitle("LSM测量工作站 v2.17.3")
+        self.setWindowTitle("LSM测量工作站 v2.17.4")
         self.resize(1600, 980)
         self.setMinimumSize(1000, 620)
         self.setStyleSheet(theme.QSS)
@@ -301,7 +301,7 @@ class WorkbenchWindow(QMainWindow):
     def export_diagnostic_bundle(self):
         from PySide6.QtWidgets import QFileDialog
         bundle = {"kind": "diagnostic_bundle", "exported_at": utc_now(),
-                  "software": "LSM测量工作站 v2.17.3 (Qt)",
+                  "software": "LSM测量工作站 v2.17.4 (Qt)",
                   "simulated": bool(self.workflow and self.workflow.simulated),
                   "xy_mode": self.xy_mode,
                   "rpc_trace": (self.workflow.device.rpc_trace()
@@ -449,6 +449,7 @@ class WorkbenchWindow(QMainWindow):
             cancel_pending(page)
             if hasattr(page, 'clear_relative'):
                 page.clear_relative()
+                page.end_monitor()
             if hasattr(page, 'cancel_auto_start'):
                 page.cancel_auto_start()
         self.pending=None

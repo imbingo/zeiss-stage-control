@@ -26,6 +26,7 @@ class RelativeStepMixin:
             self.relative_summary.setText("修改后请先预览。预览只读取位置和载台状态。")
 
     def hideEvent(self, event):
+        self.end_monitor()
         self.clear_relative()
         super().hideEvent(event)
 
@@ -102,11 +103,15 @@ class RelativeStepMixin:
             self.relative_summary.setText(str(error))
 
     def on_rpc_error(self, tag, error):
+        if self.stage_tag and tag == self.stage_tag:
+            return self.show_sample(None,error)
         if self.relative_request and tag == self.relative_request[0]:
             self.relative_request = None
             self.relative_summary.setText("只读预览失败：" + str(error))
 
     def on_rpc_result(self, tag, plan):
+        if self.stage_tag and tag == self.stage_tag:
+            return self.show_sample(plan)
         if not self.relative_request or self.relative_request[0] != tag:
             return
         _, w, generation, fix = self.relative_request

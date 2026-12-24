@@ -188,6 +188,12 @@ class Workflow:
                     xy=self.device.read_xy()
                     if not all(map(isfinite,xy)):raise ValueError('XY 读回无效')
                     self.events.put(('xy',xy))
+                    from zen_hardware.stage_init import init_marker
+                    marker = init_marker(self.root,self.simulated)
+                    if marker.exists():
+                        from zen_hardware.completion import verify_completion
+                        verify_completion(self.device,'readiness',{},5,self._stop)
+                        marker.unlink()
             except Exception as error:
                 self._state('通信就绪（硬件单步）',detail='就绪校验失败：'+self._mark_hint(error))
             else:
