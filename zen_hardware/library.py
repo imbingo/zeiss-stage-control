@@ -49,6 +49,9 @@ OPERATIONS = {op.key:op for op in (
     Operation('read_xy','读取 XY','位置',xy_required=True),
     Operation('diagnose_xy','XY 载台只读诊断','位置',xy_required=True,
               help='对照两套位置、轴、速度、加速度、初始化及运动状态，短时监听事件。无事件不代表已停止。不会移动、初始化或解锁。'),
+    Operation('read_stage_state','读取 XY 初始化状态','位置',xy_required=True,help='仅查询 GetStageState，不校准、不初始化、不运动。'),
+    Operation('compare_xy','XY 目标偏差（只读）','位置',(Field('reference_x_um','参考 X (µm)',True),Field('reference_y_um','参考 Y (µm)',True)),xy_required=True,
+              help='按单步 1 µm 公差计算当前坐标与参考值的偏差。不运动，数值接近不代表已停止或基准可靠。'),
     Operation('read_xy_motion','读取 XY 运动状态','位置',xy_required=True),
     Operation('move_xy','XY MoveTo','位置',(Field('x_um','目标绝对 X (µm)',True),Field('y_um','目标绝对 Y (µm)',True)),True,True,True,help='只发送一次 XY MoveTo，随后只读检查空闲、目标到位和稳定；不重发。无 XY 模式禁止。'),
     Operation('read_optics','读取转盘/倍率位置','位置',help='仅 GetPosition，不提供转动物镜的按钮。null 表示未提供，位置读到也不代表已锁定。'),
@@ -122,6 +125,9 @@ class HardwareLibrary:
         if not self.connected:raise ValueError('请先连接通信；连接不自动调用任何位置或实验接口')
         if operation.xy_required and not getattr(self.device,'xy_enabled',True):
             raise ValueError('当前无 XY 模式，禁止此 XY 请求')
+        if operation.key == 'compare_xy':
+            from .positioning import xy_deviation
+            return xy_deviation((values['reference_x_um'], values['reference_y_um']), self.device.read_xy())
         if operation.key == 'diagnose_xy':
             from .xy_diagnostics import diagnose
             return diagnose(self.device, stop)
@@ -196,6 +202,11 @@ class HardwareTestSession:
             if stop and stop.is_set():raise InterruptedError('请求已取消，未发送设备请求')
             from zen_device_policy import manual_recovery_enabled
             self.uncertain=self.uncertain or bool(getattr(device,"_actions_unverified",False))
+            if (operation.may_move and not operation.is_stop and getattr(device, 'xy_enabled', True)
+                    and hasattr(device, 'require_xy_ready')):
+                report['command_stage']='写入前状态核验'
+                device._timeout=min(3, timeout)
+                device.require_xy_ready()
             if self.uncertain and operation.writes and not operation.is_stop and not manual_recovery_enabled(self.root):
                 from .completion import verify_completion
                 report['command_stage']='写入前状态核验'
@@ -204,13 +215,19 @@ class HardwareTestSession:
 
             if stop and stop.is_set():
                 raise InterruptedError('已取消，未发送本次指令')
+            if operation.may_move and not operation.is_stop:
+                timeout_left = timeout - (monotonic() - started)
+                if timeout_left <= 0:
+                    raise TimeoutError('写入前核验超时，未发送本次指令')
+                device._timeout = timeout_left
+            else:
+                device._timeout = timeout
             if operation.may_move:
                 run=self.root/('demo' if self.simulated else 'field')/identity
                 run.mkdir(parents=True)
                 write_json(run/'status.json',{'kind':'hardware_test','state':'running','recovery_required':True,
                                               'result_valid':False,'started_at':report['started_at'],'failure_stage':operation.title})
                 report['recovery_required']=True
-            device._timeout=timeout
             if operation.writes:
                 report.update(command_stage='调用设备接口', dispatch='已进入调用，设备是否执行待核验')
             if key == 'diagnose_xy' and self.simulated:
@@ -228,11 +245,12 @@ class HardwareTestSession:
             report['note']='RPC/逻辑操作已返回，不等于物理动作完成；不会自动执行下一步'
             if operation.may_move and (not operation.is_stop or not manual_recovery_enabled(self.root)):
                 from .completion import verify_completion
+                evidence = {}
                 try:
-                    report['completion']=verify_completion(device,'readiness' if operation.is_stop else key,p,max(.01,timeout-(monotonic()-started)),stop)
+                    report['completion']=verify_completion(device,'readiness' if operation.is_stop else key,p,max(.01,timeout-(monotonic()-started)),stop,evidence=evidence)
                 except Exception as error:
                     report['command_stage']='完成状态未核验'
-                    report['completion']={'verified':False,'error':diagnostic_from_error(error) or {'code':type(error).__name__,'message':str(error)}}
+                    report['completion']={**evidence,'verified':False,'error':diagnostic_from_error(error) or {'code':type(error).__name__,'message':str(error)}}
                     report['note']='调用已返回，但完成状态未核验；可执行设备状态检查'
                 else:
                     report.update(command_stage='完成核验通过', dispatch='已返回并核验')

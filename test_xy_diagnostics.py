@@ -41,11 +41,12 @@ class StageTests(unittest.TestCase):
     def test_no_write_on_unknown(self):
         from zen_device_policy import use_live_checks
         use_live_checks(self.session.root)
+        self.d._stage.GetStageState.return_value.state = 3
         self.session.uncertain = True
         for key,p in [('move_xy',dict(x_um='0',y_um='0')),('load_experiment',dict(experiment_name='X'))]:
             r = self.session.execute(key,p,confirmed=True)
             self.assertEqual(r['dispatch'],'未发送本次指令')
-            self.assertEqual(r['error']['message'],'XY 状态未知')
+            self.assertIn('STAGE_MOTION_STATE_UNSPECIFIED',r['error']['message'])
             self.assertEqual(r['rpc_trace'][-1]['raw_state'],0)
         self.d._xy.MoveTo.assert_not_called()
 
@@ -81,3 +82,44 @@ class StageTests(unittest.TestCase):
             self.assertFalse(check_passed('stage',state,True))
         self.assertTrue(check_passed('stage','— 不适用',False))
         self.assertTrue(check_passed('stage','✓ 通过',True))
+
+    def test_field_state_blocks_even_first_command(self):
+        for state in (0, 1, 2, 4, 5, 99):
+            self.d._stage.GetStageState.return_value.state = state
+            for motion in (0, 3):
+                self.d._stage.GetStageMotionState.return_value.state = motion
+                for key, p in [('move_xy',dict(x_um=0,y_um=0)), ('move_z',dict(z_um=3050)),
+                               ('load_experiment',dict(experiment_name='X'))]:
+                    r = self.session.execute(key,p,confirmed=True)
+                    self.assertEqual(r['dispatch'],'未发送本次指令')
+                    self.assertEqual(r['rpc_trace'][0]['raw_state'],state)
+                    if state == 5:
+                        self.assertIn('需要初始化',r['error']['message'])
+        self.d._xy.MoveTo.assert_not_called()
+        self.d._stage.InitializeStage.assert_not_called()
+
+    def test_independent_reference_check(self):
+        self.d._stage.GetStageState.return_value.state = 5
+        self.session.uncertain = True
+        self.assertEqual(self.session.execute('read_stage_state')['result']['raw_state'],5)
+        self.d._xy.GetPosition.return_value = simple.SimpleStageServiceGetPositionResponse(x=3e-6,y=4e-6)
+        r=self.session.execute('compare_xy',dict(reference_x_um=0,reference_y_um=0))
+        self.assertEqual(r['result']['distance_um'],5)
+        self.assertFalse(r['result']['within_tolerance'])
+        self.assertTrue(self.session.uncertain)
+        self.d._xy.MoveTo.assert_not_called()
+
+    def test_receipt_separate_from_arrival(self):
+        self.d._stage.GetStageState.return_value.state = 3
+        self.d._stage.GetStageMotionState.return_value.state = 3
+        for changed in (False, True):
+            self.d._xy.MoveTo.return_value = simple.SimpleStageServiceMoveToResponse(position_changed=changed)
+            r=self.session.execute('move_xy', dict(x_um=0,y_um=0),confirmed=True)
+            self.assertIs(r['result']['position_changed'],changed)
+            self.assertTrue(r['completion']['verified'])
+            self.assertTrue(r['completion']['xy_deviation']['within_tolerance'])
+        r=self.session.execute('move_xy',dict(x_um=3,y_um=4),confirmed=True,timeout_s=.25)
+        self.assertTrue(r['recovery_required'])
+        self.assertFalse(r['completion']['verified'])
+        self.assertEqual(r['completion']['xy_deviation']['distance_um'],5)
+        self.assertEqual(self.d._xy.MoveTo.call_count,3)

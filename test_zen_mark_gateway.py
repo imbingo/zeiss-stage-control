@@ -168,7 +168,7 @@ class MarkGatewayTest(unittest.TestCase):
         if service.endswith('.SimpleStageService') or service=='zen_api.lm.hardware.v2.StageService':
             if method=='GetPosition':return response(x=self.xy[0], y=self.xy[1])
             if method=='MoveTo':self.xy=(req.x.value,req.y.value);return response(position_changed=True)
-        if method == 'GetStageMotionState':return response(state=3)
+        if method in ('GetStageMotionState', 'GetStageState'):return response(state=3)
         if service.endswith('.FocusService'):
             v1 = '.v1.' in service  # v1 GetPosition/MoveTo use MICROMETRES; v2 uses metres.
             if self.no_focus and not v1:ctx.abort(grpc.StatusCode.UNIMPLEMENTED, 'no v2 focus')

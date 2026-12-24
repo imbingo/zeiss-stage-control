@@ -589,6 +589,8 @@ def prepare_tile_experiment(
     # 1. Pre-Load hardware snapshot + Load
     before_hw = _snapshot_hardware_state(device)
     t0 = monotonic()
+    if hasattr(device, "require_xy_ready"):
+        device.require_xy_ready()
     orig_id = str(_load_experiment_id(device, exp_name, timeout) or "").strip()
     timings["load_s"] = round(monotonic() - t0, 4)
     if not orig_id:

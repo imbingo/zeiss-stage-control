@@ -56,3 +56,16 @@ def wait_for_arrival(
         if remaining <= 0:
             raise MoveFailed("XY 到位确认超时")
         stop.wait(min(remaining, 0.05))
+
+
+def xy_deviation(target_um, actual_m):
+    """Position evidence only. Even a perfect match cannot establish idle."""
+    if not all(map(isfinite, (*target_um, *actual_m))):
+        raise ValueError("XY 目标或位置读回无效")
+    x, y = (v * 1e6 for v in actual_m)
+    dx, dy = x - target_um[0], y - target_um[1]
+    distance = hypot(dx, dy)
+    if not isfinite(distance):
+        raise ValueError("XY 偏差超出计算范围")
+    return dict(target_um=list(target_um), actual_um=[x, y], dx_um=dx, dy_um=dy,
+                distance_um=distance, tolerance_um=1.0, within_tolerance=distance <= 1.0)

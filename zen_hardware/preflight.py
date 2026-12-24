@@ -123,7 +123,11 @@ def check_gateway(env, report, *, xy_enabled=True):
         except Exception as error:
             report("stage", "✕ 失败", connection_hint(error))
         else:
+            for key, field in (("载台初始化", "stage_feedback"), ("运动反馈", "last_xy_motion")):
+                info = getattr(device, field, {})
+                if info:
+                    report(key, "✓ 通过" if info["raw_state"] == 3 else "— 待确认", info["enum_name"])
             report("stage", "✓ 通过" if motion is Motion.IDLE else "— 待确认",
-                   "载物台空闲。" if motion is Motion.IDLE else f"XY {motion.value}，请在硬件单步调试运行 XY 载台只读诊断。")
+                   "载物台空闲。" if motion is Motion.IDLE else getattr(device, "xy_block_reason", "") or f"XY {motion.value}，请在硬件单步调试运行 XY 载台只读诊断。")
     finally:
         device.close()
