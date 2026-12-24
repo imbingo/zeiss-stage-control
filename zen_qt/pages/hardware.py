@@ -11,16 +11,18 @@ from PySide6.QtWidgets import (
 )
 
 from zen_hardware.library import OPERATIONS, HardwareTestSession
+from .relative_step import RelativeStepMixin
 from zen_records import pending_recovery
 from .. import theme
 from ..widgets import Card, Pill, hbox, label, note, vbox
 from .device import _page
 
 
-class HardwarePage(QWidget):
+class HardwarePage(RelativeStepMixin, QWidget):
     def __init__(self, app):
         super().__init__()
         self.app = app
+        self.relative_request = self.relative_plan = self.relative_origin = None
         self.op = None
         self.values = {}
         self.latest = None
@@ -138,6 +140,7 @@ class HardwarePage(QWidget):
     # ---- session / binding ----
 
     def new_session(self):
+        self.clear_relative()
         from ..action_feedback import defer_read
         if defer_read(self.app,self,self.new_session,lambda:id(self.app.workflow),self.result_info.setText):return
         bound = self.session.library.device if self.session.library else None
@@ -179,6 +182,7 @@ class HardwarePage(QWidget):
                 f"会话目录 {self.session.directory}\n绑定后单步调用与测量共用同一设备通道。")
 
     def on_device_changed(self, workflow):
+        self.clear_relative()
         self.current_experiment_id = ''
         self._experiment_device = None
         self.session.library = None
@@ -211,6 +215,8 @@ class HardwarePage(QWidget):
         groups = {}
         for key, op in OPERATIONS.items():
             groups.setdefault(op.group, []).append(op)
+            if key == "read_xy":
+                groups[op.group].append(self.relative_op)
         self.tree.clear()
         for group, ops in groups.items():
             parent = QTreeWidgetItem([group])
@@ -223,6 +229,8 @@ class HardwarePage(QWidget):
             parent.setExpanded(True)
 
     def _select(self):
+        self.clear_relative()
+        self.run_button.setText("执行")
         items = self.tree.selectedItems()
         self.op = None
         while self.form.rowCount():
@@ -233,6 +241,9 @@ class HardwarePage(QWidget):
         if not items:
             return
         key = items[0].data(0, Qt.UserRole)
+        if key == self.relative_op.key:
+            self.setup_relative()
+            return
         if key is None or key not in OPERATIONS:
             self.op_title.setText("请在左侧选择一个具体操作（分组条目不可执行）。")
             self.help_label.setText("")
@@ -260,6 +271,8 @@ class HardwarePage(QWidget):
             self.form.addRow(field.label, entry)
 
     def run(self):
+        if self.op is self.relative_op:
+            return self.execute_relative()
         workflow = self.app.workflow
         if workflow is None:
             self.result_info.setText('尚未连接设备。请到“设备概览”连接现场设备或载入演示，再执行。');return
