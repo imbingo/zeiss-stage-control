@@ -47,6 +47,8 @@ OPERATIONS = {op.key:op for op in (
     Operation('move_z','Z MoveTo','位置',(Field('z_um','目标绝对 Z (µm)',True),),True,True,help='只发送一次 Z MoveTo，随后只读检查目标到位和稳定；不重发，不自动 AF 或拍照。无法确认完成时保留恢复锁。'),
     Operation('stop_z','请求 Z Stop','位置',writes=True,may_move=True,is_stop=True,help='只请求 Focus.Stop，不代表 AF 或采集已结束；不能当硬件急停。'),
     Operation('read_xy','读取 XY','位置',xy_required=True),
+    Operation('diagnose_xy','XY 载台只读诊断','位置',xy_required=True,
+              help='对照两套位置、轴、速度、加速度、初始化及运动状态，短时监听事件。无事件不代表已停止。不会移动、初始化或解锁。'),
     Operation('read_xy_motion','读取 XY 运动状态','位置',xy_required=True),
     Operation('move_xy','XY MoveTo','位置',(Field('x_um','目标绝对 X (µm)',True),Field('y_um','目标绝对 Y (µm)',True)),True,True,True,help='只发送一次 XY MoveTo，随后只读检查空闲、目标到位和稳定；不重发。无 XY 模式禁止。'),
     Operation('read_optics','读取转盘/倍率位置','位置',help='仅 GetPosition，不提供转动物镜的按钮。null 表示未提供，位置读到也不代表已锁定。'),
@@ -111,7 +113,7 @@ class HardwareLibrary:
     def connected(self):
         return bool(getattr(self.device,'connected',False))
 
-    def execute(self, operation, values):
+    def execute(self, operation, values, *, stop=None):
         if operation.key=='connect':
             self.device.connect_transport()
             return {'channel_ready':True,'authentication_verified':False,'note':'通道就绪；请用独立只读调用验证认证与服务，不代表设备业务就绪'}
@@ -120,6 +122,9 @@ class HardwareLibrary:
         if not self.connected:raise ValueError('请先连接通信；连接不自动调用任何位置或实验接口')
         if operation.xy_required and not getattr(self.device,'xy_enabled',True):
             raise ValueError('当前无 XY 模式，禁止此 XY 请求')
+        if operation.key == 'diagnose_xy':
+            from .xy_diagnostics import diagnose
+            return diagnose(self.device, stop)
         return self.device.call_hardware_operation(operation.key,values)
 
 
@@ -171,6 +176,8 @@ class HardwareTestSession:
                 'parameter_labels':{f.name:f.label for f in operation.fields} if operation else {},
                 'writes':bool(operation and operation.writes),'may_move':bool(operation and operation.may_move),
                 'recovery_required':False,'rpc_trace':[]}
+        if report['writes']:
+            report.update(command_stage='本地检查', dispatch='未发送本次指令')
         run=None;old_timeout=None;had_timeout=False;device=None
         try:
             self.append({**report,'event':'begin'})  # No hardware request before durable logging.
@@ -191,9 +198,12 @@ class HardwareTestSession:
             self.uncertain=self.uncertain or bool(getattr(device,"_actions_unverified",False))
             if self.uncertain and operation.writes and not operation.is_stop and not manual_recovery_enabled(self.root):
                 from .completion import verify_completion
+                report['command_stage']='写入前状态核验'
                 report['pre_write_state']=verify_completion(device,'readiness',{},min(2,timeout),stop)
                 self.uncertain=False
 
+            if stop and stop.is_set():
+                raise InterruptedError('已取消，未发送本次指令')
             if operation.may_move:
                 run=self.root/('demo' if self.simulated else 'field')/identity
                 run.mkdir(parents=True)
@@ -201,7 +211,19 @@ class HardwareTestSession:
                                               'result_valid':False,'started_at':report['started_at'],'failure_stage':operation.title})
                 report['recovery_required']=True
             device._timeout=timeout
-            report['result']=safe(self.library.execute(operation,p))
+            if operation.writes:
+                report.update(command_stage='调用设备接口', dispatch='已进入调用，设备是否执行待核验')
+            if key == 'diagnose_xy' and self.simulated:
+                if not getattr(device, 'xy_enabled', True):
+                    raise ValueError('无 XY 模式不查询载台')
+                report['result']={'simulation_only':True,'motion_authorized':False,
+                                  'state':device.motion_state().value,'xy_m':list(device.read_xy())}
+            elif key == 'diagnose_xy':
+                report['result']=safe(self.library.execute(operation,p,stop=stop))
+            else:
+                report['result']=safe(self.library.execute(operation,p))
+            if operation.writes:
+                report.update(command_stage='接口已返回', dispatch='调用已返回，请核对完成状态')
             report['status']='success'
             report['note']='RPC/逻辑操作已返回，不等于物理动作完成；不会自动执行下一步'
             if operation.may_move and (not operation.is_stop or not manual_recovery_enabled(self.root)):
@@ -209,9 +231,11 @@ class HardwareTestSession:
                 try:
                     report['completion']=verify_completion(device,'readiness' if operation.is_stop else key,p,max(.01,timeout-(monotonic()-started)),stop)
                 except Exception as error:
+                    report['command_stage']='完成状态未核验'
                     report['completion']={'verified':False,'error':diagnostic_from_error(error) or {'code':type(error).__name__,'message':str(error)}}
                     report['note']='调用已返回，但完成状态未核验；可执行设备状态检查'
                 else:
+                    report.update(command_stage='完成核验通过', dispatch='已返回并核验')
                     report['recovery_required']=False
                     report['note']='调用成功，已通过只读完成检查；不自动执行下一步'
 

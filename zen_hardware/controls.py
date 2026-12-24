@@ -36,7 +36,7 @@ class GatewayControlsMixin:
             return as_dict(self._control_rpc('lm.hardware.v2.focus_service','FocusService','Stop','FocusServiceStopRequest'))
         if operation == 'read_xy':
             x,y=self.read_xy();return {'x_m':x,'y_m':y}
-        if operation == 'read_xy_motion':return {'state':self.motion_state().value}
+        if operation == 'read_xy_motion':return {'state':self.motion_state().value, **self.last_xy_motion}
         if operation == 'move_xy':
             self.move_xy(p['x_um']*1e-6,p['y_um']*1e-6)
             return {'target_xy_m':[p['x_um']*1e-6,p['y_um']*1e-6], 'motion_completion_verified':False}

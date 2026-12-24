@@ -340,11 +340,29 @@ class HardwarePage(QWidget):
         self.latest = report
         self.run_button.setEnabled(True)
         status = report.get("status", "?")
-        self.result_pill.set_kind("ok" if status == "success" else "bad",
-                                  status + (" · 状态未核验" if report.get("recovery_required") else ""))
-        self.result_info.setText(
-            f"{report.get('title', report.get('operation'))} · {status}"
-            + ("；请检查设备当前状态" if report.get("recovery_required") else "；详见日志"))
+        result = report.get("result") or {}
+        detail = report.get("dispatch", "")
+        warning = report.get("recovery_required")
+        if status == "failed":
+            detail = " · ".join(filter(None, [report.get("command_stage"), detail,
+                                             report.get("error", {}).get("message")]))
+        elif report["operation"] == "diagnose_xy" and report.get("simulated"):
+            detail = "模拟数据，未调用现场接口"
+        elif report["operation"] in ("diagnose_xy", "read_xy_motion"):
+            checks = result.get("checks", {})
+            motion = checks.get("StageService.GetStageMotionState", result)
+            detail = f"运动反馈 {motion.get('enum_name', motion.get('state', '未取得'))}"
+            warning = motion.get("enum_name") != "STAGE_MOTION_STATE_IDLE"
+            if checks:
+                state = checks.get("StageService.GetStageState", {}).get("enum_name", "未取得")
+                warning = warning or state != "STAGE_STATE_NORMAL" or result.get("partial")
+                detail += f" · 载台 {state}"
+            detail += " · 仅供诊断，不解除互锁"
+        caption = "失败" if status != "success" else ("待核验" if warning else "已返回")
+        self.result_pill.set_kind("bad" if status != "success" else ("warn" if warning else "ok"), caption)
+        text = f"{report.get('title', report.get('operation'))} · {detail or report.get('note', '详见日志')}"
+        self.result_info.setToolTip(text)
+        self.result_info.setText(text[:135] + ("…详见日志" if len(text) > 135 else ""))
         self.log_view.appendPlainText(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
         if report['operation'] in ('connect', 'disconnect'):
             self.current_experiment_id = ''

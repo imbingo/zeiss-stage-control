@@ -51,6 +51,10 @@ def _report_services(channel, report, xy_enabled):
         report("services", "✓ 通过", f"Gateway 已注册 {len(names)} 个服务，所需接口齐全。")
 
 
+def check_passed(key, state, xy_enabled):
+    return state == "✓ 通过" or (key == "stage" and not xy_enabled and state == "— 不适用")
+
+
 def check_gateway(env, report, *, xy_enabled=True):
     address, pem, token, token_file = gateway_sources(env)
     host, separator, port = address.rpartition(":")
@@ -120,6 +124,6 @@ def check_gateway(env, report, *, xy_enabled=True):
             report("stage", "✕ 失败", connection_hint(error))
         else:
             report("stage", "✓ 通过" if motion is Motion.IDLE else "— 待确认",
-                   "载物台空闲。" if motion is Motion.IDLE else "请在 ZEN 确认载物台状态。")
+                   "载物台空闲。" if motion is Motion.IDLE else f"XY {motion.value}，请在硬件单步调试运行 XY 载台只读诊断。")
     finally:
         device.close()
