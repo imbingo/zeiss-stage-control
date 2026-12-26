@@ -1,5 +1,7 @@
 # LSM测量工作站
 
+[双 Agent 协作开发入口](AGENTS.md) · [评审方启动](docs/collaboration/Antigravity启动提示词.md) · [开发方启动](docs/collaboration/Codex启动提示词.md)
+
 V2.15.0：Z-stack 最大光强投影融合图（MIP）在线生成、无损落盘与实时预览。
 
 V2.14.1：[多面测高 ROI 质检显示与单点试扫保存确认](docs/zstack-data/V2.14.1发布说明.md)。
