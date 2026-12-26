@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from zen_records import pending_recovery, utc_now, write_json, software_version
 from .rpc_diagnostics import diagnostic_from_error
-from .field_step import FieldStep, pending_step, stop_marker, before_step, verify_field
+from .field_step import FieldStep, pending_step, stop_marker, before_step, verify_field, markers, action_flags
 
 
 @dataclass(frozen=True)
@@ -45,7 +45,7 @@ OPERATIONS = {op.key:op for op in (
     Operation('disconnect','断开通信','连接',help='只关闭客户端通道，不等于设备停止。'),
     Operation('list_services','列出已注册 gRPC 服务','连接',help='只读 reflection 服务清单，用于核对本机 ZEN 注册的服务命名空间（v1/v1beta 等）。'),
     Operation('read_z','读取 Z','位置',help='Focus v2 GetPosition，返回单位 m。'),
-    Operation('move_z','Z MoveTo','位置',(Field('z_um','目标绝对 Z (µm)',True),),True,True,help='只发送一次 Z MoveTo，随后只读检查目标到位和稳定；不重发，不自动 AF 或拍照。无法确认完成时保留恢复锁。'),
+    Operation('move_z','Z MoveTo','位置',(Field('z_um','目标绝对 Z (µm)',True),),True,True,help='反馈受限时请用「XY 监控与初始化 → 受控单步 XY / Z」。只发送一次 Z MoveTo，随后只读检查目标到位和稳定；不重发，不自动 AF 或拍照。无法确认完成时保留恢复锁。'),
     Operation('stop_z','请求 Z Stop','位置',writes=True,may_move=True,is_stop=True,help='只请求 Focus.Stop，不代表 AF 或采集已结束；不能当硬件急停。'),
     Operation('read_xy','读取 XY','位置',xy_required=True),
     Operation('diagnose_xy','XY 载台只读诊断','位置',xy_required=True,
@@ -189,6 +189,8 @@ class HardwareTestSession:
                 'writes':bool(operation and operation.writes),'may_move':bool(operation and operation.may_move),
                 'recovery_required':False,'rpc_trace':[]}
         field = isinstance(relative,FieldStep)
+        owned_marker = None
+        dispatched = False
         if relative is not None:
             report['relative_xy'] = safe(relative.evidence())
         if report['writes']:
@@ -272,14 +274,23 @@ class HardwareTestSession:
                 marker.unlink()
                 return report
             if field:
-                write_json(pending_step(self.root,self.simulated),{'operation_id':identity,'key':key})
                 relative.validate(device,key,p)
                 device._timeout=started+timeout-monotonic()
                 if device._timeout<=0:
                     raise TimeoutError('试动超时，未发送')
             if stop and stop.is_set():
                 raise InterruptedError("已取消，未发送本次指令")
+            if field:
+                path = pending_step(self.root,self.simulated)
+                write_json(path,{'operation_id':identity,'key':key})
+                owned_marker=path
+                # fsync may take time. Recheck immediately before dispatch.
+                relative.validate(device,key,p)
+                device._timeout=started+timeout-monotonic()
+                if device._timeout<=0 or (stop and stop.is_set()):
+                    raise InterruptedError('已取消或超时，未发送本次指令')
             if operation.writes:
+                dispatched=True
                 report.update(command_stage='调用设备接口', dispatch='已进入调用，设备是否执行待核验')
             if field and key=='move_xy' and not self.simulated:
                 changed=device.trial_move_xy(p['x_um']*1e-6,p['y_um']*1e-6)
@@ -322,6 +333,14 @@ class HardwareTestSession:
 
         except Exception as error:
             report['status']='failed'
+            if field and not dispatched:
+                report['recovery_required']=False
+                if owned_marker:
+                    try:
+                        owned_marker.unlink(missing_ok=True)
+                    except OSError:
+                        report['recovery_required']=True
+                        report['log_error']='未发指令，清理试动标记失败'
             diagnostic=diagnostic_from_error(error)
             report['error']=diagnostic or {'code':type(error).__name__,
                 'message':str(error) or '调用或日志失败，请检查接口与日志目录'}
@@ -344,8 +363,16 @@ class HardwareTestSession:
                 report['log_error']='日志写入失败；若设备调用已发生，请现场确认状态并保留界面结果'
                 report['status']='failed'
                 if run is not None:report['recovery_required']=True
-            if report.get('recovery_required'):self.uncertain=True
-            elif report.get('completion',{}).get('verified'):self.uncertain=False
-            if device is not None:device._actions_unverified=self.uncertain
+            pending=bool(markers(self.root,self.simulated))
+            with action_flags:
+                cancelled=bool(stop and stop.is_set())
+                if report.get('recovery_required') or pending:
+                    self.uncertain=True
+                elif report.get('completion',{}).get('verified') and not cancelled:
+                    self.uncertain=False
+                if device is not None:
+                    if cancelled or getattr(device,'_stop_xy_pending',False):
+                        self.uncertain=self.uncertain or bool(getattr(device,'_actions_unverified',False))
+                    device._actions_unverified=self.uncertain
             self.running_id=None;self._gate.release()
         return report

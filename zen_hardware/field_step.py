@@ -1,12 +1,16 @@
 """Bounded engineering steps only. Never translate missing feedback to IDLE."""
 from dataclasses import dataclass
 from math import dist, isfinite
-from threading import Event
+from threading import Event, Lock
 from time import monotonic
 import grpc
 
 from .stage_init import sample
 from pathlib import Path
+
+
+# Serialize only in-memory completion/Stop bookkeeping, never a hardware call.
+action_flags = Lock()
 
 
 def pending_step(root, simulated):

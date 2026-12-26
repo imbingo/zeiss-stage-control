@@ -22,10 +22,21 @@ def state_payload(raw, response_type):
 
 def stage_schema(channel, timeout):
     from .reflection import file_descriptor_protos
-    files = file_descriptor_protos(channel, 'zen_api.hardware.v1.StageService',timeout)
-    return {enum.name:{v.name:v.number for v in enum.value}
-            for file in files if file.package=='zen_api.hardware.v1'
-            for enum in file.enum_type if enum.name in ('StageMotionState','StageState')}
+    deadline = monotonic()+timeout
+    result = {}
+    for name in ('StageState','StageMotionState'):
+        left = deadline-monotonic()
+        if left<=0:
+            raise TimeoutError('反射查询超时')
+        files=file_descriptor_protos(channel,'zen_api.hardware.v1.'+name,left)
+        for file in files:
+            if file.package=='zen_api.hardware.v1':
+                for enum in file.enum_type:
+                    if enum.name==name:
+                        result[name]={v.name:v.number for v in enum.value}
+        if not result.get(name):
+            raise RuntimeError('反射未提供 '+name)
+    return result
 
 
 def diagnose(device, stop=None):
@@ -81,7 +92,7 @@ def diagnose(device, stop=None):
         if hasattr(device._channel,'stream_stream'):
             try:
                 result['server_enums'] = stage_schema(device._channel,remaining())
-            except (grpc.RpcError,RuntimeError,ImportError) as exc:
+            except (grpc.RpcError,RuntimeError,ImportError,TimeoutError) as exc:
                 result['reflection_error'] = type(exc).__name__
         # No event during a short subscription does not prove the stage is idle.
         events = result["motion_events"] = []

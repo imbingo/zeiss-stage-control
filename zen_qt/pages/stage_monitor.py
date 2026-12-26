@@ -147,7 +147,8 @@ class StageMonitorMixin:
         axis.addItems(['X','Y','Z'])
         form.addRow('单轴试动',axis)
         entries=[]
-        for name in ('ZEN 当前 X','ZEN 当前 Y','ZEN 当前 Z','已核实的双向安全余量','带符号位移'):
+        names=('ZEN 当前 X','ZEN 当前 Y','ZEN 当前 Z','已核实的双向安全余量','带符号位移')
+        for name in names:
             entry=QLineEdit()
             form.addRow(name+' (µm)',entry)
             entries.append(entry)
@@ -162,38 +163,63 @@ class StageMonitorMixin:
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
-        def plan():
-            x,y,z,limit,delta=(float(e.text()) for e in entries)
+        def plan(created):
+            from math import isfinite
+            numbers=[]
+            for name,entry in zip(names,entries):
+                try:
+                    value=float(entry.text())
+                    if not isfinite(value):
+                        raise ValueError
+                except ValueError:
+                    raise ValueError('请填写有效的'+name+'（µm）') from None
+                numbers.append(value)
+            x,y,z,limit,delta=numbers
             i=axis.currentIndex()
             target=list((x,y,z))
             target[i]+=delta
             key='move_z' if i==2 else 'move_xy'
             values=(target[2],) if i==2 else tuple(target[:2])
             params=dict(zip(('z_um',) if i==2 else ('x_um','y_um'),values))
-            step=FieldStep((x,y,z),limit,id(w.device),started,state,values)
+            step=FieldStep((x,y,z),limit,id(w.device),created,state,values)
             step.validate(w.device,key,params)
             return key,params,step
         def update():
             check.setChecked(False)
             try:
-                key,params,step=plan()
+                key,params,step=plan(monotonic())
+                check.setEnabled(True)
                 preview.setText('绝对目标  '+'   '.join(f'{k[0].upper()} {v:.3f} µm' for k,v in params.items()))
-            except ValueError:
-                preview.setText('请填写全部数据。位移绝对值 >2 且 ≤500 µm，保留至少 1 µm 余量。')
+            except ValueError as exc:
+                check.setEnabled(False)
+                preview.setText(str(exc))
         for entry in entries:
             entry.textChanged.connect(update)
         axis.currentIndexChanged.connect(update)
         go.setEnabled(False)
-        check.toggled.connect(go.setEnabled)
-        started=monotonic()
-        dialog.setToolTip('确认有效期 30 秒，超时请重新预览。')
+        expiry=QTimer(dialog)
+        expiry.setSingleShot(True)
+        expiry.timeout.connect(lambda:check.setChecked(False))
+        confirmed_at=None
+        def confirm(checked):
+            nonlocal confirmed_at
+            expiry.stop()
+            confirmed_at=monotonic() if checked and check.isEnabled() else None
+            go.setEnabled(confirmed_at is not None)
+            if confirmed_at is not None:
+                expiry.start(30000)
+        check.toggled.connect(confirm)
+        check.setToolTip('勾选后 30 秒有效，超时保留参数，请重新核对并勾选。')
         update()
-        if not dialog.exec() or not check.isChecked():
+        accepted=dialog.exec()
+        expiry.stop()
+        dialog.deleteLater()
+        if not accepted or not check.isChecked() or confirmed_at is None:
             return
         try:
             if epoch!=self.stage_epoch or not self.owner_valid() or w.busy:
                 raise ValueError('设备忙或会话已变化，未排队。请重新监控。')
-            key,p,step=plan()
+            key,p,step=plan(confirmed_at)
             w.run_hardware_test(self.session,key,p,confirmed=True,timeout_s=self.timeout.value(),relative=step)
             self.init_owner=w,w.action_generation
             self.stage_line.setText('正在复核并试动一次，不自动返程。')

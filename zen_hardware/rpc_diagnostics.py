@@ -12,8 +12,15 @@ def server_detail(status, detail):
         return ''
     if not isinstance(detail,str):
         return ''
-    if re.search(r'(?i)auth|bearer|token|password|passwd|secret|credential|cookie|key|cert|-----BEGIN|://|[a-z]:\\|@|[a-z0-9+/=_-]{32,}|密码|令牌|凭据',detail):
+    sensitive = (r'(?i)\b(?:password|passwd|secret|bearer|credentials?|cookies?|authorization|'
+                 r'(?:private|api|access)[_ -]?key|client[_ -]?secret|(?:access|refresh|id)?[_ -]?token)\b'
+                 r'|\b(?:auth|key|cert)\s*[:=]|-----BEGIN|://|[a-z]:\\|@|密码|令牌|凭据|'
+                 r'(?:^|\s)/(?:[^ /]+/)+|\b(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]+')
+    if re.search(sensitive,detail):
         return '[敏感详情已隐藏]'
+    for value in re.findall(r'[a-zA-Z0-9+/=_-]{32,}',detail):
+        if not (value.isalpha() or re.fullmatch(r'[A-Z]+(?:_[A-Z0-9]+)+',value)):
+            return '[敏感详情已隐藏]'
     return ' '.join(detail.split())[:300]
 
 from zen_records import utc_now

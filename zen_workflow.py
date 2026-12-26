@@ -8,7 +8,7 @@ from threading import Event, Lock, Thread
 from zen_acquisition import AcquisitionFailed, acquire
 from zen_hardware import AutofocusTimeout, DeviceDisconnected, Motion
 from zen_hardware.gateway import connection_hint
-from zen_hardware.field_step import markers, stop_marker, recover_stationary
+from zen_hardware.field_step import markers, stop_marker, recover_stationary, action_flags
 from zen_records import utc_now, write_json
 from time import monotonic
 from zen_hardware.interlock import enforces_safe_z
@@ -183,6 +183,12 @@ class Workflow:
         return (getattr(self.device,'stage_feedback',{}).get('raw_state'),
                 getattr(self.device,'last_xy_motion',{}).get('raw_state')) in ((5,0),(5,3),(3,0))
 
+    def clear_recovery_flags(self):
+        with action_flags:
+            if not self._stop.is_set() and not self._stopping_xy.locked():
+                self.device._actions_unverified=False
+                self.device._stop_xy_pending=False
+
     def verify_ready(self, *, external_check=False):
         """Authenticate/read actual readiness without reconnecting or loading."""
         def action():
@@ -201,19 +207,24 @@ class Workflow:
                     if self.device.motion_state() is not Motion.IDLE:
                         pending=markers(self.root,self.simulated)
                         if self.limited_xy() and pending and external_check:
-                            allowed={(3,0)} if any(m.name=='stage_init_pending.json' for m in pending) else {(3,0),(5,0),(5,3)}
+                            allowed={(3,0),(5,0),(5,3)}
                             old=self.device._timeout
                             try:
                                 rows=recover_stationary(self.device,self._stop,monotonic()+6,allowed)
                             finally:
                                 self.device._timeout=old
+                            message='人工确认与稳定读回通过，动作结果仍未知，未放行自动运行'
+                            if rows[-1]['stage']==5:
+                                message='载台仍为 5，坐标基准待核实，未放行自动运行'
+                                if any(m.name=='stage_init_pending.json' for m in pending):
+                                    message='初始化未达到 NORMAL(3)，'+message
                             for m in pending:
                                 write_json(m.with_suffix('.'+str(monotonic())+'.review.json'),
-                                           dict(at=utc_now(),external_check=True,samples=rows,source=m.read_text(encoding='utf8')))
+                                           dict(at=utc_now(),external_check=True,samples=rows,note=message,source=m.read_text(encoding='utf8')))
                                 m.unlink()
-                            self.device._actions_unverified=False
+                            self.clear_recovery_flags()
                             self.events.put(('field_recovered',))
-                            self._state('通信就绪（硬件单步）',detail='人工确认与稳定读回通过，动作结果仍未知，未放行自动运行')
+                            self._state('通信就绪（硬件单步）',detail=message)
                             return
                         raise ValueError(getattr(self.device,'xy_block_reason','') or 'XY 未空闲')
                     xy=self.device.read_xy()
@@ -229,7 +240,7 @@ class Workflow:
             except Exception as error:
                 self._state('通信就绪（硬件单步）',detail='就绪校验失败：'+self._mark_hint(error))
             else:
-                self.device._actions_unverified=False
+                self.clear_recovery_flags()
                 self._state('就绪',detail='只读位置与空闲检查通过，未重新加载实验')
         self._launch(action,kind="read_only")
 
@@ -328,11 +339,15 @@ class Workflow:
             raise RuntimeError('没有已连接的 XY 载台')
         if not self._stopping_xy.acquire(blocking=False):
             raise RuntimeError('XY Stop 正在请求中')
-        self._stop.set()
+        with action_flags:
+            self._stop.set()
+            d._stop_xy_pending=True
+            d._actions_unverified=True
         self.xy_trial=None
         self.action_generation=getattr(self,'action_generation',0)+1
         self._state('设备状态待确认',detail='已请求 XY Stop，未确认停稳')
         def send():
+            started=monotonic()
             row=dict(event='stop_xy',at=utc_now(),simulated=self.simulated,
                      method='zen_api.hardware.v1.SimpleStageService.Stop',recovery_required=True)
             try:
@@ -344,6 +359,7 @@ class Workflow:
                 row.update(status='failed',error=diagnostic_from_error(exc) or {'code':type(exc).__name__})
             finally:
                 try:
+                    row['duration_ms']=round((monotonic()-started)*1000,2)
                     marker=stop_marker(self.root,self.simulated)
                     marker.parent.mkdir(parents=True,exist_ok=True)
                     write_json(marker,row)

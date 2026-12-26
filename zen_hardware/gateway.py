@@ -259,7 +259,13 @@ class GatewayDevice(GatewayMarkMixin, GatewayControlsMixin, RpcDiagnosticsMixin)
         from zen_api.hardware.v1.simple_stage_service_pb2 import SimpleStageServiceStopRequest
         if not self.xy_enabled or not self.connected:
             raise RuntimeError('XY 通道不可用')
-        self._xy.Stop(SimpleStageServiceStopRequest(),timeout=2.0)
+        import grpc
+        from .rpc_diagnostics import GatewayCallError
+        try:
+            self._xy.Stop(SimpleStageServiceStopRequest(),timeout=2.0)
+        except grpc.RpcError as exc:
+            raise GatewayCallError('zen_api.hardware.v1.SimpleStageService.Stop',
+                                   exc.code() or grpc.StatusCode.UNKNOWN,exc.details()) from exc
 
     def move_xy(self, x, y):
         if not self.xy_enabled:
