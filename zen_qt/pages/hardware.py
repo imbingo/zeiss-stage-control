@@ -105,6 +105,9 @@ class HardwarePage(StageMonitorMixin, RelativeStepMixin, QWidget):
         self.stop_button = QPushButton("请求停止", clicked=self.request_stop)
         self.stop_button.setStyleSheet(f"color:{theme.BAD}; border-color:#e2a59d;")
         rowl.addWidget(self.stop_button)
+        self.xy_stop_button=QPushButton('请求 XY Stop',clicked=self.stop_xy)
+        self.xy_stop_button.setToolTip('独立请求载台停止，不是硬件急停。须在设备端核实停稳。')
+        rowl.addWidget(self.xy_stop_button)
         self.op_card.add(row)
         rl.addWidget(self.op_card)
 
@@ -340,6 +343,18 @@ class HardwarePage(StageMonitorMixin, RelativeStepMixin, QWidget):
         if target.suffix.lower()=='.json':target.write_text(json.dumps(self.batch_report,ensure_ascii=False,indent=2),encoding='utf-8')
         else:target.write_text((Path(self.batch_report['directory'])/'report.md').read_text(encoding='utf-8'),encoding='utf-8')
 
+    def stop_xy(self):
+        w=self.app.workflow
+        if not w:
+            self.result_info.setText('尚未连接 XY')
+            return
+        self.app.stop()
+        try:
+            w.request_xy_stop(self.session)
+            self.result_info.setText('已请求 XY Stop，非急停，请现场确认。')
+        except RuntimeError as exc:
+            self.result_info.setText(str(exc))
+
     def request_stop(self):
         busy=bool(self.app.workflow and self.app.workflow.busy)
         self.app.stop()
@@ -349,6 +364,14 @@ class HardwarePage(StageMonitorMixin, RelativeStepMixin, QWidget):
         else:self.result_info.setText('当前没有测试正在运行，待执行请求已取消。')
 
     def on_workflow_event(self, kind, data, workflow):
+        if kind=='field_recovered':
+            if self.session.library and self.session.library.device is workflow.device:
+                self.session.uncertain=False
+            return
+        if kind=='xy_stop_result':
+            self.log_view.appendPlainText(json.dumps(data[0],ensure_ascii=False))
+            self.result_info.setText('XY Stop '+data[0]['status']+' · 须在设备端核实停止')
+            return
         if kind in ('hardware_batch_progress','hardware_batch_result'):
             report=data[0];self.batch_report=report;self.latest=report
             self.current_experiment_id=getattr(workflow.device,'_experiment_id',None) or ''
@@ -398,6 +421,12 @@ class HardwarePage(StageMonitorMixin, RelativeStepMixin, QWidget):
                 warning = warning or state != "STAGE_STATE_NORMAL" or result.get("partial")
                 detail += " · ZEN 报告需要初始化，请核对坐标基准" if state == "STAGE_STATE_INITIALIZATION_NEEDED" else f" · 载台 {state}"
             detail += " · 仅供诊断，不解除互锁"
+        if 'field_step' in report:
+            self.init_owner=None
+            if status=='success':
+                detail='试动读回误差 %.3f µm，仅本次有效，不放行自动运行'%report['completion']['error_um']
+            if self.op is self.monitor_op:
+                self.stage_line.setText(detail)
         if report['operation']=='initialize_stage':
             self.init_owner = None
             detail = report.get('comparison','未取得完整前后状态')+' · '+detail
@@ -434,11 +463,15 @@ class HardwarePage(StageMonitorMixin, RelativeStepMixin, QWidget):
     def export(self):
         if not self.session.log_path.exists():
             return
-        path, _ = QFileDialog.getSaveFileName(self, "导出日志", "hardware-test.log", "Log (*.log)")
+        path, _ = QFileDialog.getSaveFileName(self, "导出日志", "hardware-test.json", "JSON (*.json);;Log (*.log)")
         if not path:
             return
         try:
-            Path(path).write_text(self.session.log_path.read_text(encoding="utf-8"), encoding="utf-8")
+            if path.lower().endswith('.json'):
+                entries=[json.loads(line) for line in self.session.jsonl_path.read_text(encoding='utf8').splitlines()]
+                Path(path).write_text(json.dumps(entries,ensure_ascii=False,indent=2),encoding='utf8')
+            else:
+                Path(path).write_text(self.session.log_path.read_text(encoding="utf-8"), encoding="utf-8")
         except OSError as exc:
             QMessageBox.critical(self, "导出失败", str(exc))
 

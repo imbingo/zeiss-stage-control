@@ -31,7 +31,12 @@ def monitor(d):
     old = getattr(d, '_timeout', None)
     try:
         d._timeout = 1
-        return sample(d)
+        row=sample(d)
+        row['z_um']=d.read_z()*1e6
+        from math import isfinite
+        if not isfinite(row['z_um']):
+            raise ValueError('Z 读数无效')
+        return row
     finally:
         d._timeout = old
 

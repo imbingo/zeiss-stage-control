@@ -64,6 +64,8 @@ class DevicePage(QWidget):
             il.addWidget(cell)
         il.addStretch(1)
         conn_card.add(info_row)
+        self.xy_summary=label('',role='muted',wrap=True)
+        conn_card.add(self.xy_summary)
         self.mode_selector = QComboBox()
         self.mode_selector.addItem('有电动 XY · 测角与采图', 'motorized')
         self.mode_selector.addItem('无电动 XY · 仅单点采图', 'no_xy')
@@ -344,7 +346,11 @@ class DevicePage(QWidget):
             "电动" if workflow and workflow.xy_enabled else ("无" if connected else "—"))
         if connected:
             self.conn_labels["state"].setText(workflow.state)
+            trial=getattr(workflow,'xy_trial',None)
+            self.xy_summary.setText(('载台移动 · 已试动   定位核验 · 本次误差 %.3f µm'%trial['error_um']
+                if trial else '载台移动 · 待验证   定位核验 · 暂无本次试动记录') if workflow.xy_enabled else '固定点 · 无 XY')
         else:
+            self.xy_summary.clear()
             self.conn_labels["state"].setText("—")
             self.conn_labels["services"].setText("—")
             self._auto_preflight_done = False

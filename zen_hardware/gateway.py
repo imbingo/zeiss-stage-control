@@ -244,6 +244,23 @@ class GatewayDevice(GatewayMarkMixin, GatewayControlsMixin, RpcDiagnosticsMixin)
         if self.xy_enabled and self.motion_state() is not Motion.IDLE:
             raise ValueError(self.xy_block_reason or "XY 未空闲")
 
+    def trial_move_xy(self,x,y):
+        # Dedicated validation of this RPC only, without any version fallback.
+        from google.protobuf.wrappers_pb2 import DoubleValue
+        from zen_api.hardware.v1.simple_stage_service_pb2 import SimpleStageServiceMoveToRequest
+        if not self.xy_enabled or not self.connected:
+            raise RuntimeError('XY 通道不可用')
+        req=SimpleStageServiceMoveToRequest(x=DoubleValue(value=x),y=DoubleValue(value=y))
+        return self._rpc('zen_api.hardware.v1.SimpleStageService.MoveTo',self._xy.MoveTo,
+                         req,timeout=self._timeout).position_changed
+
+    def stop_xy_direct(self):
+        # Independent deadline and log. Never mutate the motion thread's trace.
+        from zen_api.hardware.v1.simple_stage_service_pb2 import SimpleStageServiceStopRequest
+        if not self.xy_enabled or not self.connected:
+            raise RuntimeError('XY 通道不可用')
+        self._xy.Stop(SimpleStageServiceStopRequest(),timeout=2.0)
+
     def move_xy(self, x, y):
         if not self.xy_enabled:
             raise RuntimeError("无 XY 单点采图模式不提供 XY 操作")

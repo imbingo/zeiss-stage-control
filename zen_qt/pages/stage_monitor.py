@@ -2,7 +2,10 @@ from time import monotonic
 from uuid import uuid4
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QInputDialog, QPushButton
+from PySide6.QtWidgets import (QInputDialog, QPushButton, QComboBox, QWidget, QDialog,
+    QFormLayout, QLineEdit, QCheckBox, QDialogButtonBox)
+from zen_hardware.field_step import FieldStep
+from ..widgets import hbox
 from zen_hardware.library import Operation, STAGE_INIT
 from zen_hardware.stage_init import monitor
 from ..widgets import label
@@ -25,8 +28,18 @@ class StageMonitorMixin:
         self.help_label.setText('监控只读，可在 ZEN 正常操作时观察。载台 5 表示坐标可能不可靠，运动 0 表示未提供，不能据此判断停稳。')
         self.stage_line = label('先开始监控，确认状态。初始化只允许设备报告需要初始化时单独执行。',wrap=True)
         self.form.addRow(self.stage_line)
-        self.init_button = QPushButton('单独初始化全部载台轴…',clicked=self.ask_init)
-        self.form.addRow(self.init_button)
+        tools = QWidget()
+        layout = hbox(tools,spacing=6,margins=0)
+        self.interval = QComboBox()
+        self.interval.addItems(['200 ms','100 ms','500 ms'])
+        self.interval.currentTextChanged.connect(lambda t:self.stage_timer.setInterval(int(t.split()[0])))
+        self.stage_timer.setInterval(200)
+        self.trial_button = QPushButton('受控单步 XY / Z…',clicked=self.ask_trial)
+        self.init_button = QPushButton('高级维护 · 全轴初始化…',clicked=self.ask_init)
+        self.init_button.setToolTip('可能大范围运动。ZEN 已校准时请先核实厂商规程，勿盲目初始化。')
+        for widget in (self.interval,self.trial_button,self.init_button):
+            layout.addWidget(widget)
+        self.form.addRow(tools)
         self.approved.setVisible(True)
         self.approved.setText('已按设备规程核实停稳、无其他任务及全行程安全')
         self.run_button.setText('开始只读监控')
@@ -58,6 +71,7 @@ class StageMonitorMixin:
         if not self.session.library or self.session.library.device is not w.device:
             self.stage_line.setText('请在设备空闲时绑定当前设备。')
             return
+        self.prev_xy=None
         self.samples = 0
         self.stage_owner = (w,getattr(w,"action_generation",0),self.session)
         self.stage_row = None
@@ -98,6 +112,10 @@ class StageMonitorMixin:
         x,y = row['xy_um']
         demo = self.app.workflow.simulated
         text = ('模拟 ' if demo else '') + f"{row['at']}  X {x:.3f}  Y {y:.3f} µm   载台 {row['stage']} / 运动 {row['motion']}"
+        text+=f"  Z {row['z_um']:.3f}"
+        if self.prev_xy is not None:
+            text+=f"   ΔX {x-self.prev_xy[0]:+.2f}  ΔY {y-self.prev_xy[1]:+.2f} µm"
+        self.prev_xy=(x,y)
         self.stage_line.setText(text)
         self.log_view.appendPlainText(text)
         self.stage_row = row, monotonic()
@@ -105,6 +123,82 @@ class StageMonitorMixin:
         if self.samples >= 600:
             self.end_monitor()
             self.stage_line.setText('已记录 600 次读数，可导出会话或重新开始监控。')
+
+    def ask_trial(self):
+        if not self.stage_row or monotonic()-self.stage_row[1]>2 or not self.owner_valid():
+            self.result_info.setText('请先开始只读监控，取得实时读数。')
+            return
+        row=self.stage_row[0]
+        state=(row['stage'],row['motion'])
+        if state not in ((3,3),(3,0),(5,0),(5,3)):
+            self.result_info.setText('状态未知、故障或运动中，禁止试动。')
+            return
+        w=self.app.workflow
+        self.end_monitor()
+        epoch=self.stage_epoch
+        dialog=QDialog(self)
+        self.trial_dialog=dialog
+        dialog.setWindowTitle(('模拟' if w.simulated else '现场')+' · 受控单步（不自动退让 Z）')
+        dialog.setMinimumWidth(550)
+        form=QFormLayout(dialog)
+        form.addRow(label(f'载台 {state[0]} / 运动 {state[1]}。5 表示位置可能失准，0 不代表静止。'
+                          '仅在厂商规程允许且已独立核实坐标与行程时试动。',wrap=True))
+        axis=QComboBox()
+        axis.addItems(['X','Y','Z'])
+        form.addRow('单轴试动',axis)
+        entries=[]
+        for name in ('ZEN 当前 X','ZEN 当前 Y','ZEN 当前 Z','已核实的双向安全余量','带符号位移'):
+            entry=QLineEdit()
+            form.addRow(name+' (µm)',entry)
+            entries.append(entry)
+        preview=label('',wrap=True)
+        form.addRow(preview)
+        check=QCheckBox('已核实基准、行程、物镜间隙、独占控制、停稳及实验空闲')
+        form.addRow(check)
+        buttons=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
+        go=buttons.button(QDialogButtonBox.Ok)
+        go.setText('确认移动一次')
+        go.setAutoDefault(False)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        def plan():
+            x,y,z,limit,delta=(float(e.text()) for e in entries)
+            i=axis.currentIndex()
+            target=list((x,y,z))
+            target[i]+=delta
+            key='move_z' if i==2 else 'move_xy'
+            values=(target[2],) if i==2 else tuple(target[:2])
+            params=dict(zip(('z_um',) if i==2 else ('x_um','y_um'),values))
+            step=FieldStep((x,y,z),limit,id(w.device),started,state,values)
+            step.validate(w.device,key,params)
+            return key,params,step
+        def update():
+            check.setChecked(False)
+            try:
+                key,params,step=plan()
+                preview.setText('绝对目标  '+'   '.join(f'{k[0].upper()} {v:.3f} µm' for k,v in params.items()))
+            except ValueError:
+                preview.setText('请填写全部数据。位移绝对值 >2 且 ≤500 µm，保留至少 1 µm 余量。')
+        for entry in entries:
+            entry.textChanged.connect(update)
+        axis.currentIndexChanged.connect(update)
+        go.setEnabled(False)
+        check.toggled.connect(go.setEnabled)
+        started=monotonic()
+        dialog.setToolTip('确认有效期 30 秒，超时请重新预览。')
+        update()
+        if not dialog.exec() or not check.isChecked():
+            return
+        try:
+            if epoch!=self.stage_epoch or not self.owner_valid() or w.busy:
+                raise ValueError('设备忙或会话已变化，未排队。请重新监控。')
+            key,p,step=plan()
+            w.run_hardware_test(self.session,key,p,confirmed=True,timeout_s=self.timeout.value(),relative=step)
+            self.init_owner=w,w.action_generation
+            self.stage_line.setText('正在复核并试动一次，不自动返程。')
+        except (ValueError, RuntimeError) as exc:
+            self.result_info.setText('未发送：'+str(exc))
 
     def ask_init(self):
         if not self.stage_row or monotonic()-self.stage_row[1] > 2 or not self.owner_valid():

@@ -89,7 +89,7 @@ def build_titlebar(window):
     title = QLabel("LSM测量工作站")
     title.setObjectName("brand")
     layout.addWidget(title)
-    version = QLabel("2.17.4")
+    version = QLabel("2.17.5")
     version.setObjectName("muted")
     layout.addWidget(version)
     window.conn_chip = StatusText("未连接")
