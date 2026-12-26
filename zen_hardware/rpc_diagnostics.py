@@ -1,7 +1,28 @@
-"""Method-level gRPC diagnostics without request bodies, tokens or RPC details."""
+"""Method-level gRPC diagnostics with restricted, sanitized server diagnostics."""
 
 from collections import deque
 import grpc
+import re
+from time import monotonic
+
+
+def server_detail(status, detail):
+    if status.name not in {'INVALID_ARGUMENT','FAILED_PRECONDITION','UNIMPLEMENTED','ABORTED',
+                            'NOT_FOUND','INTERNAL','DEADLINE_EXCEEDED','PERMISSION_DENIED'}:
+        return ''
+    if not isinstance(detail,str):
+        return ''
+    sensitive = (r'(?i)\b(?:password|passwd|secret|bearer|credentials?|cookies?|authorization|'
+                 r'(?:private|api|access)[_ -]?key|client[_ -]?secret|(?:access|refresh|id)?[_ -]?token)\b'
+                 r'|\b(?:auth|key|cert)\s*[:=]|-----BEGIN|://|[a-z]:\\|@|密码|令牌|凭据|'
+                 r'(?:^|\s)/(?:[^ /]+/)+|\b(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]+')
+    if re.search(sensitive,detail):
+        return '[敏感详情已隐藏]'
+    for value in re.findall(r'[a-zA-Z0-9+/=_-]{32,}',detail):
+        if not (value.isalpha() or re.fullmatch(r'[A-Z]+(?:_[A-Z0-9]+)+',value)):
+            return '[敏感详情已隐藏]'
+    return ' '.join(detail.split())[:300]
+
 from zen_records import utc_now
 
 
@@ -21,10 +42,8 @@ class GatewayCallError(RuntimeError, grpc.RpcError):
             grpc.StatusCode.INTERNAL: "设备内部错误；可能是目标位置与当前位置相同、超出行程或硬件未就绪——请现场确认状态后换值重试",
             grpc.StatusCode.ABORTED: "服务端中止了该操作；AF 请先确认搜索范围已写入，采图请确认实验配置有效",
         }.get(status, "接口调用失败，请保留诊断记录")
-        # Server-side detail text is exposed only for parameter-validation
-        # failures, where it typically names the offending field; transport or
-        # internal details stay out of the shared log.
-        if detail and status == grpc.StatusCode.INVALID_ARGUMENT:
+        self.server_detail = detail = server_detail(status, detail)
+        if detail:
             hint = f"{hint}。服务端说明：{str(detail)[:300]}"
         super().__init__(f"{method} → {status.name}：{hint}")
 
@@ -35,7 +54,7 @@ class GatewayCallError(RuntimeError, grpc.RpcError):
         return str(self)
 
     def to_dict(self):
-        return {"method": self.method, "code": self.status.name, "message": str(self)}
+        return {"method": self.method, "code": self.status.name, "message": str(self), "server_detail":self.server_detail}
 
 
 def diagnostic_from_error(error):
@@ -60,12 +79,17 @@ class RpcDiagnosticsMixin:
         if capabilities is not None and capabilities.unsupported(method):
             self._rpc_record(method, 'UNIMPLEMENTED_CACHED')
             raise GatewayCallError(method, grpc.StatusCode.UNIMPLEMENTED)
+        started = monotonic()
         try:
             result = call(request, **kwargs)
         except grpc.RpcError as error:
             wrapped = self._rpc_failure(method, error)
+            if getattr(self,'_rpc_trace',None):
+                self._rpc_trace[-1].update(duration_ms=round((monotonic()-started)*1000,2),
+                                           server_detail=wrapped.server_detail)
             raise wrapped from error
         self._rpc_record(method, 'OK')
+        self._rpc_trace[-1]['duration_ms']=round((monotonic()-started)*1000,2)
         return result
 
     def _rpc_failure(self, method, error):
@@ -73,7 +97,7 @@ class RpcDiagnosticsMixin:
             return error
         status = error.code() or grpc.StatusCode.UNKNOWN
         self._rpc_record(method, status.name)
-        detail = error.details() if status == grpc.StatusCode.INVALID_ARGUMENT else None
+        detail = getattr(error,'details',lambda:None)()
         return GatewayCallError(method, status, detail)
 
     def _rpc_record(self, method, code):

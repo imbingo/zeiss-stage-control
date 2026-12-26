@@ -61,7 +61,7 @@ class WorkbenchWindow(QMainWindow):
         self._live_z = None
         self._live_xy = None
 
-        self.setWindowTitle("LSM测量工作站 v2.17.3")
+        self.setWindowTitle("LSM测量工作站 v2.17.5")
         self.resize(1600, 980)
         self.setMinimumSize(1000, 620)
         self.setStyleSheet(theme.QSS)
@@ -301,7 +301,7 @@ class WorkbenchWindow(QMainWindow):
     def export_diagnostic_bundle(self):
         from PySide6.QtWidgets import QFileDialog
         bundle = {"kind": "diagnostic_bundle", "exported_at": utc_now(),
-                  "software": "LSM测量工作站 v2.17.3 (Qt)",
+                  "software": "LSM测量工作站 v2.17.5 (Qt)",
                   "simulated": bool(self.workflow and self.workflow.simulated),
                   "xy_mode": self.xy_mode,
                   "rpc_trace": (self.workflow.device.rpc_trace()
@@ -449,6 +449,7 @@ class WorkbenchWindow(QMainWindow):
             cancel_pending(page)
             if hasattr(page, 'clear_relative'):
                 page.clear_relative()
+                page.end_monitor()
             if hasattr(page, 'cancel_auto_start'):
                 page.cancel_auto_start()
         self.pending=None
@@ -492,7 +493,17 @@ class WorkbenchWindow(QMainWindow):
     def open_recovery(self):
         if self.workflow and self.workflow.busy:
             return
-        if self.workflow:self.workflow.verify_ready()
+        if self.workflow:
+            from zen_hardware.field_step import markers
+            w=self.workflow
+            if markers(w.root,w.simulated) and w.xy_enabled:
+                from PySide6.QtWidgets import QMessageBox
+                if QMessageBox.question(self,'未确认动作','已在设备端独立确认全部动作结束、无挂起请求，并核实坐标基准？'
+                    '将执行只读核验，不会重试任何动作。',QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:
+                    if w is self.workflow and not w.busy:
+                        w.verify_ready(external_check=True)
+                return
+            w.verify_ready()
 
     def _device_readback_for_attestation(self):
         """Best-effort readback evidence; a failed read is reported, not faked."""

@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from zen_records import pending_recovery, utc_now, write_json, software_version
 from .rpc_diagnostics import diagnostic_from_error
+from .field_step import FieldStep, pending_step, stop_marker, before_step, verify_field, markers, action_flags
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,7 @@ OPERATIONS = {op.key:op for op in (
     Operation('disconnect','断开通信','连接',help='只关闭客户端通道，不等于设备停止。'),
     Operation('list_services','列出已注册 gRPC 服务','连接',help='只读 reflection 服务清单，用于核对本机 ZEN 注册的服务命名空间（v1/v1beta 等）。'),
     Operation('read_z','读取 Z','位置',help='Focus v2 GetPosition，返回单位 m。'),
-    Operation('move_z','Z MoveTo','位置',(Field('z_um','目标绝对 Z (µm)',True),),True,True,help='只发送一次 Z MoveTo，随后只读检查目标到位和稳定；不重发，不自动 AF 或拍照。无法确认完成时保留恢复锁。'),
+    Operation('move_z','Z MoveTo','位置',(Field('z_um','目标绝对 Z (µm)',True),),True,True,help='反馈受限时请用「XY 监控与初始化 → 受控单步 XY / Z」。只发送一次 Z MoveTo，随后只读检查目标到位和稳定；不重发，不自动 AF 或拍照。无法确认完成时保留恢复锁。'),
     Operation('stop_z','请求 Z Stop','位置',writes=True,may_move=True,is_stop=True,help='只请求 Focus.Stop，不代表 AF 或采集已结束；不能当硬件急停。'),
     Operation('read_xy','读取 XY','位置',xy_required=True),
     Operation('diagnose_xy','XY 载台只读诊断','位置',xy_required=True,
@@ -143,6 +144,11 @@ def safe(value):
     return '<'+type(value).__name__+'>'
 
 
+# Deliberately excluded from OPERATIONS (batch and recipe catalogues).
+STAGE_INIT = Operation('initialize_stage','载台全轴初始化','位置',
+    (Field('model','载台型号'),Field('attestation','现场确认')),True,True,True)
+
+
 class HardwareTestSession:
     """Serialises commands and records BEGIN/RESULT even for failed validation."""
     def __init__(self, root):
@@ -174,7 +180,7 @@ class HardwareTestSession:
     def execute(self, key, parameters=None, *, confirmed=False, timeout_s=60, stop=None, relative=None):
         if not self._gate.acquire(blocking=False):raise RuntimeError('已有单步调用，禁止并发')
         identity=uuid4().hex;self.running_id=identity;started=monotonic()
-        operation=OPERATIONS.get(key)
+        operation=STAGE_INIT if key == STAGE_INIT.key else OPERATIONS.get(key)
         allowed={} if operation is None else {f.name:(parameters or {}).get(f.name,'') for f in operation.fields} if isinstance(parameters,dict) else {}
         report={'schema_version':1,'software_version':software_version(),'session_id':self.session_id,
                 'operation_id':identity,'operation':key if operation else 'unknown','title':operation.title if operation else '未知操作',
@@ -182,6 +188,9 @@ class HardwareTestSession:
                 'parameter_labels':{f.name:f.label for f in operation.fields} if operation else {},
                 'writes':bool(operation and operation.writes),'may_move':bool(operation and operation.may_move),
                 'recovery_required':False,'rpc_trace':[]}
+        field = isinstance(relative,FieldStep)
+        owned_marker = None
+        dispatched = False
         if relative is not None:
             report['relative_xy'] = safe(relative.evidence())
         if report['writes']:
@@ -204,7 +213,29 @@ class HardwareTestSession:
             if stop and stop.is_set():raise InterruptedError('请求已取消，未发送设备请求')
             from zen_device_policy import manual_recovery_enabled
             self.uncertain=self.uncertain or bool(getattr(device,"_actions_unverified",False))
-            if (operation.may_move and not operation.is_stop and getattr(device, 'xy_enabled', True)
+            if operation.writes and not operation.is_stop and (pending_step(self.root,self.simulated).exists() or stop_marker(self.root,self.simulated).exists()):
+                raise ValueError('上次试动或停止尚未核验，请先检查设备状态')
+            from .stage_init import init_marker
+            if (operation.writes and not operation.is_stop and operation is not STAGE_INIT
+                    and init_marker(self.root,self.simulated).exists()):
+                raise ValueError('初始化结果未核验，请检查设备状态')
+            if field:
+                if key not in ('move_xy','move_z') or self.uncertain or init_marker(self.root,self.simulated).exists():
+                    raise ValueError('不支持此试动或存在未确认动作')
+                report['command_stage']='受控单步前核验'
+                device._timeout=min(2,timeout)
+                before_step(device,relative,key,p,report,stop,min(started+timeout,started+6))
+            elif operation is STAGE_INIT:
+                from .stage_init import check_before, init_marker
+                marker = init_marker(self.root,self.simulated)
+                if marker.exists():
+                    raise ValueError('上次初始化尚未核验，禁止重发。请在设备端核实后执行只读就绪校验')
+                if self.uncertain or p['attestation'] != '已按规程确认停稳及全行程安全':
+                    raise ValueError('存在未核验动作或未完成现场确认')
+                report['command_stage']='初始化前只读核验'
+                device._timeout=min(1,timeout)
+                check_before(device,report,stop,min(started+timeout,started+5))
+            elif (operation.may_move and not operation.is_stop and getattr(device, 'xy_enabled', True)
                     and hasattr(device, 'require_xy_ready')):
                 report['command_stage']='写入前状态核验'
                 device._timeout=min(3, timeout)
@@ -215,7 +246,7 @@ class HardwareTestSession:
                 report['pre_write_state']=verify_completion(device,'readiness',{},min(2,timeout),stop)
                 self.uncertain=False
 
-            if relative is not None:
+            if relative is not None and not field:
                 if key != 'move_xy':
                     raise ValueError('相对预览仅用于 XY 单步')
                 report['command_stage'] = '复核相对运动起点'
@@ -236,11 +267,35 @@ class HardwareTestSession:
                 write_json(run/'status.json',{'kind':'hardware_test','state':'running','recovery_required':True,
                                               'result_valid':False,'started_at':report['started_at'],'failure_stage':operation.title})
                 report['recovery_required']=True
-            if relative is not None and stop and stop.is_set():
+            if operation is STAGE_INIT:
+                from .stage_init import initialize
+                write_json(marker, {'operation_id': identity, 'started_at':report['started_at']})
+                initialize(device,report,stop,started+timeout)
+                marker.unlink()
+                return report
+            if field:
+                relative.validate(device,key,p)
+                device._timeout=started+timeout-monotonic()
+                if device._timeout<=0:
+                    raise TimeoutError('试动超时，未发送')
+            if stop and stop.is_set():
                 raise InterruptedError("已取消，未发送本次指令")
+            if field:
+                path = pending_step(self.root,self.simulated)
+                write_json(path,{'operation_id':identity,'key':key})
+                owned_marker=path
+                # fsync may take time. Recheck immediately before dispatch.
+                relative.validate(device,key,p)
+                device._timeout=started+timeout-monotonic()
+                if device._timeout<=0 or (stop and stop.is_set()):
+                    raise InterruptedError('已取消或超时，未发送本次指令')
             if operation.writes:
+                dispatched=True
                 report.update(command_stage='调用设备接口', dispatch='已进入调用，设备是否执行待核验')
-            if key == 'diagnose_xy' and self.simulated:
+            if field and key=='move_xy' and not self.simulated:
+                changed=device.trial_move_xy(p['x_um']*1e-6,p['y_um']*1e-6)
+                report['result']={'position_changed':changed}
+            elif key == 'diagnose_xy' and self.simulated:
                 if not getattr(device, 'xy_enabled', True):
                     raise ValueError('无 XY 模式不查询载台')
                 report['result']={'simulation_only':True,'motion_authorized':False,
@@ -251,6 +306,15 @@ class HardwareTestSession:
                 report['result']=safe(self.library.execute(operation,p))
             if operation.writes:
                 report.update(command_stage='接口已返回', dispatch='调用已返回，请核对完成状态')
+            if field:
+                report['command_stage']='试动返回，正在确认到位'
+                report['completion']=verify_field(device,relative,key,report,stop,started+timeout)
+                if stop and stop.is_set():
+                    raise InterruptedError('已请求停止')
+                pending_step(self.root,self.simulated).unlink()
+                report.update(status='success',recovery_required=False,command_stage='试动读回通过',
+                              note='仅本次位置读回验证，不放行自动路径',dispatch='已核验本次试动')
+                return report
             report['status']='success'
             report['note']='RPC/逻辑操作已返回，不等于物理动作完成；不会自动执行下一步'
             if operation.may_move and (not operation.is_stop or not manual_recovery_enabled(self.root)):
@@ -269,6 +333,14 @@ class HardwareTestSession:
 
         except Exception as error:
             report['status']='failed'
+            if field and not dispatched:
+                report['recovery_required']=False
+                if owned_marker:
+                    try:
+                        owned_marker.unlink(missing_ok=True)
+                    except OSError:
+                        report['recovery_required']=True
+                        report['log_error']='未发指令，清理试动标记失败'
             diagnostic=diagnostic_from_error(error)
             report['error']=diagnostic or {'code':type(error).__name__,
                 'message':str(error) or '调用或日志失败，请检查接口与日志目录'}
@@ -291,8 +363,16 @@ class HardwareTestSession:
                 report['log_error']='日志写入失败；若设备调用已发生，请现场确认状态并保留界面结果'
                 report['status']='failed'
                 if run is not None:report['recovery_required']=True
-            if report.get('recovery_required'):self.uncertain=True
-            elif report.get('completion',{}).get('verified'):self.uncertain=False
-            if device is not None:device._actions_unverified=self.uncertain
+            pending=bool(markers(self.root,self.simulated))
+            with action_flags:
+                cancelled=bool(stop and stop.is_set())
+                if report.get('recovery_required') or pending:
+                    self.uncertain=True
+                elif report.get('completion',{}).get('verified') and not cancelled:
+                    self.uncertain=False
+                if device is not None:
+                    if cancelled or getattr(device,'_stop_xy_pending',False):
+                        self.uncertain=self.uncertain or bool(getattr(device,'_actions_unverified',False))
+                    device._actions_unverified=self.uncertain
             self.running_id=None;self._gate.release()
         return report
