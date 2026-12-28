@@ -97,12 +97,14 @@ def verify_completion(device, operation, parameters, timeout_s, stop, *, evidenc
                     **observations,
                     "verified": True,
                     "source": "read_only_completion",
+                    "xy_feedback_mode": getattr(device, "xy_feedback_mode", "standard"),
                     "xy_m": xy,
                     "z_m": z,
                     "samples": 3,
                     "note": "确认目标/稳定读回及所需实验空闲状态；不等于锁定转盘或图像有效性判定",
                 }
-            waiter.wait(0.02)
+            poll_s = 0.10 if getattr(device, "position_stability_compat", False) else 0.02
+            waiter.wait(poll_s)
     finally:
         if had_timeout:
             device._timeout = old_timeout

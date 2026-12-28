@@ -55,7 +55,7 @@ def check_passed(key, state, xy_enabled):
     return state == "✓ 通过" or (key == "stage" and not xy_enabled and state == "— 不适用")
 
 
-def check_gateway(env, report, *, xy_enabled=True):
+def check_gateway(env, report, *, xy_enabled=True, position_stability_compat=False):
     address, pem, token, token_file = gateway_sources(env)
     host, separator, port = address.rpartition(":")
     address_ok = bool(host and separator and port.isascii() and port.isdecimal()
@@ -93,7 +93,8 @@ def check_gateway(env, report, *, xy_enabled=True):
         "yes",
     )
     device = GatewayDevice(
-        lambda: channel, rpc_timeout=3, xy_enabled=xy_enabled, allow_focus_v1=allow_v1
+        lambda: channel, rpc_timeout=3, xy_enabled=xy_enabled, allow_focus_v1=allow_v1,
+        position_stability_compat=position_stability_compat,
     )
     _report_services(channel, report, xy_enabled)
     try:
@@ -123,11 +124,22 @@ def check_gateway(env, report, *, xy_enabled=True):
         except Exception as error:
             report("stage", "✕ 失败", connection_hint(error))
         else:
+            compat_active = device.xy_feedback_mode == "position_stability_3_0" and motion is Motion.IDLE
             for key, field in (("载台初始化", "stage_feedback"), ("运动反馈", "last_xy_motion")):
                 info = getattr(device, field, {})
                 if info:
-                    report(key, "✓ 通过" if info["raw_state"] == 3 else "— 待确认", info["enum_name"])
-            report("stage", "✓ 通过" if motion is Motion.IDLE else "— 待确认",
-                   "载物台空闲。" if motion is Motion.IDLE else getattr(device, "xy_block_reason", "") or f"XY {motion.value}，请在硬件单步调试运行 XY 载台只读诊断。")
+                    if field == "last_xy_motion" and compat_active:
+                        report(key, "✓ 通过", f"{info['enum_name']}（已启用 3/0 位置稳态兼容模式）")
+                    else:
+                        report(key, "✓ 通过" if info["raw_state"] == 3 else "— 待确认", info["enum_name"])
+            if motion is Motion.IDLE:
+                stage_detail = (
+                    "3/0 位置稳态兼容模式已通过（MotionState=UNSPECIFIED，已通过双采位置稳态确认静止）。"
+                    if compat_active
+                    else "载物台空闲。"
+                )
+            else:
+                stage_detail = getattr(device, "xy_block_reason", "") or f"XY {motion.value}，请在硬件单步调试运行 XY 载台只读诊断。"
+            report("stage", "✓ 通过" if motion is Motion.IDLE else "— 待确认", stage_detail)
     finally:
         device.close()

@@ -3,7 +3,7 @@
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QPushButton, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QPushButton, QWidget
 
 from zen_hardware import preflight
 from .. import worker
@@ -66,6 +66,30 @@ class DevicePage(QWidget):
         conn_card.add(info_row)
         self.xy_summary=label('',role='muted',wrap=True)
         conn_card.add(self.xy_summary)
+        self.compat_30_check = QCheckBox("启用 3/0 位置稳态兼容模式（允许自动测量与常规手动）")
+        self.compat_30_check.setChecked(bool(getattr(app, "xy_compat_30", False)))
+        self.compat_30_check.setToolTip(
+            "适用于 ZEN 载台正常 (StageState=3) 但未上报运动状态 (MotionState=0) 的机台。\n"
+            "启用后改用连续坐标稳态核验到位；保留安全转场 Z、软限位、物镜核对、硬故障 (2/4) 拦截与恢复锁。"
+        )
+        self.compat_30_check.toggled.connect(app.set_xy_compat_30)
+        conn_card.add(self.compat_30_check)
+        quick_row = QWidget()
+        ql = hbox(quick_row, spacing=8, margins=0)
+        self.enable_compat_btn = QPushButton(
+            "检测到 3/0 载台 → 一键启用位置稳态模式",
+            clicked=lambda: app.set_xy_compat_30(True),
+        )
+        self.enable_compat_btn.setObjectName("primary")
+        self.enable_compat_btn.hide()
+        ql.addWidget(self.enable_compat_btn)
+        self.go_measure_btn = QPushButton(
+            "前往测量 →", clicked=lambda: app.navigate("sequence")
+        )
+        self.go_measure_btn.hide()
+        ql.addWidget(self.go_measure_btn)
+        ql.addStretch(1)
+        conn_card.add(quick_row)
         self.mode_selector = QComboBox()
         self.mode_selector.addItem('有电动 XY · 测角与采图', 'motorized')
         self.mode_selector.addItem('无电动 XY · 仅单点采图', 'no_xy')
@@ -193,12 +217,13 @@ class DevicePage(QWidget):
         self.preflight_summary.setText('正在执行只读预检…')
         env = {**os.environ, **self.app.gateway_overrides}
         xy_enabled = workflow.xy_enabled
+        compat_30 = bool(getattr(self.app, "xy_compat_30", False))
         def query(_device):
             checks = {}
             def report(key, state, detail):
                 checks[key] = {'state': state, 'ok': preflight.check_passed(key, state, xy_enabled),
                                'detail': detail}
-            preflight.check_gateway(env, report, xy_enabled=xy_enabled)
+            preflight.check_gateway(env, report, xy_enabled=xy_enabled, position_stability_compat=compat_30)
             return {'ok': all(c['ok'] for c in checks.values()), 'checks': checks}
         try:
             workflow.read_only('preflight', query)
@@ -341,17 +366,48 @@ class DevicePage(QWidget):
         self.preflight_button.setEnabled(True)
         self.scan_button.setEnabled(True)
         self.scan_all.setEnabled(True)
+        self.compat_30_check.blockSignals(True)
+        self.compat_30_check.setChecked(bool(getattr(self.app, "xy_compat_30", False)))
+        self.compat_30_check.blockSignals(False)
+        self.compat_30_check.setVisible(self.app.xy_mode != "no_xy")
+        self.compat_30_check.setEnabled(not self.app.action_busy())
         self.conn_labels["mode"].setText("离线演示" if simulated else ("现场设备" if connected else "—"))
         self.conn_labels["xy"].setText(
             "电动" if workflow and workflow.xy_enabled else ("无" if connected else "—"))
+        show_enable_compat = False
         if connected:
             self.conn_labels["state"].setText(workflow.state)
-            trial=getattr(workflow,'xy_trial',None)
-            self.xy_summary.setText(('载台移动 · 已试动   定位核验 · 本次误差 %.3f µm'%trial['error_um']
-                if trial else '载台移动 · 待验证   定位核验 · 暂无本次试动记录') if workflow.xy_enabled else '固定点 · 无 XY')
+            device = workflow.device
+            raw_pair = (
+                getattr(device, "stage_feedback", {}).get("raw_state"),
+                getattr(device, "last_xy_motion", {}).get("raw_state"),
+            )
+            compat_active = getattr(device, "xy_feedback_mode", "standard") == "position_stability_3_0"
+            show_enable_compat = (
+                workflow.xy_enabled
+                and not simulated
+                and raw_pair == (3, 0)
+                and not getattr(self.app, "xy_compat_30", False)
+            )
+            if not workflow.xy_enabled:
+                self.xy_summary.setText("固定点 · 无 XY")
+            elif compat_active and self.app.device_ready():
+                self.xy_summary.setText("3/0 位置稳态兼容模式已就绪 · 可执行自动测量、多面测高、测角与常规手动运动")
+            elif show_enable_compat:
+                self.xy_summary.setText("检测到 3/0（载台正常 / 运动反馈未提供）· 点击下方一键启用即可进入自动测量")
+            else:
+                trial=getattr(workflow,'xy_trial',None)
+                self.xy_summary.setText(
+                    '载台移动 · 已试动   定位核验 · 本次误差 %.3f µm'%trial['error_um']
+                    if trial else (
+                        '载台就绪 · 可执行测量' if self.app.device_ready() else '载台移动 · 待验证   定位核验 · 暂无本次试动记录'
+                    )
+                )
         else:
             self.xy_summary.clear()
             self.conn_labels["state"].setText("—")
             self.conn_labels["services"].setText("—")
             self._auto_preflight_done = False
+        self.enable_compat_btn.setVisible(show_enable_compat)
+        self.go_measure_btn.setVisible(bool(connected and self.app.device_ready()))
         self._update_checks()

@@ -48,6 +48,7 @@ class WorkbenchWindow(QMainWindow):
         self.gateway_overrides = dict(self.preferences.data.get("connection", {}))
         self.session = dict(self.preferences.data.get("session", {}))
         self.xy_mode = self.preferences.data.get("xy_mode", "motorized")
+        self.xy_compat_30 = bool(self.preferences.data.get("xy_compat_30", False))
         self._connected_mode = self.xy_mode
         self.workflow = None
         self.pending = None
@@ -61,7 +62,7 @@ class WorkbenchWindow(QMainWindow):
         self._live_z = None
         self._live_xy = None
 
-        self.setWindowTitle("LSM测量工作站 v2.17.6")
+        self.setWindowTitle("LSM测量工作站 v2.18.0")
         self.resize(1600, 980)
         self.setMinimumSize(1000, 620)
         self.setStyleSheet(theme.QSS)
@@ -277,6 +278,8 @@ class WorkbenchWindow(QMainWindow):
         original=key
         if hasattr(self,'equipment_tabs') and key in ('hardware','tilt','marks','manual'):
             self.equipment_tabs.setCurrentIndex(['device','manual','hardware','tilt','marks'].index(key));key='device'
+        elif original == 'device' and hasattr(self, 'equipment_tabs'):
+            self.equipment_tabs.setCurrentIndex(0)
         self.stack.setCurrentWidget(self.page_containers[key])
         self.nav_buttons[key].setChecked(True)
         page = self.pages[original]
@@ -301,9 +304,10 @@ class WorkbenchWindow(QMainWindow):
     def export_diagnostic_bundle(self):
         from PySide6.QtWidgets import QFileDialog
         bundle = {"kind": "diagnostic_bundle", "exported_at": utc_now(),
-                  "software": "LSM测量工作站 v2.17.6 (Qt)",
+                  "software": "LSM测量工作站 v2.18.0 (Qt)",
                   "simulated": bool(self.workflow and self.workflow.simulated),
                   "xy_mode": self.xy_mode,
+                  "xy_compat_30": self.xy_compat_30,
                   "rpc_trace": (self.workflow.device.rpc_trace()
                                 if self.workflow and hasattr(self.workflow.device, "rpc_trace") else []),
                   "mark_diagnostic": getattr(self.workflow, "mark_diagnostic_report", None)}
@@ -377,7 +381,8 @@ class WorkbenchWindow(QMainWindow):
             GatewayDevice(channel, xy_enabled=self.xy_mode != "no_xy",
                           allow_focus_v1=flag("ZEN_ALLOW_FOCUS_V1"),
                           allow_unverified_af=flag("ZEN_ALLOW_UNVERIFIED_AF"),
-                          allow_definite_focus=flag("ZEN_ALLOW_DEFINITE_FOCUS")),
+                          allow_definite_focus=flag("ZEN_ALLOW_DEFINITE_FOCUS"),
+                          position_stability_compat=self.xy_compat_30),
             simulated=False, validate=validate_recipe, fit=fit_field)
         self.log("move", "正在连接现场 Gateway（只读验证）…")
         self.workflow.connect()
@@ -470,8 +475,29 @@ class WorkbenchWindow(QMainWindow):
         self.preferences.update(xy_mode=mode)
         self.field_verified = False
         self.disconnect()
-        self.xy_chip.setText("有电动 XY" if mode == "motorized" else "无电动 XY · 单点")
+        self.xy_chip.setText(self._xy_chip_text())
         self.log("info", "模式已切换，请重新连接。" + ("无 XY 模式不能角度扫描，也不能校验水平漂移。" if mode == "no_xy" else ""))
+        self.refresh_ui()
+
+    def _xy_chip_text(self):
+        if self.xy_mode == "no_xy":
+            return "无电动 XY · 单点"
+        return "有电动 XY · 3/0 兼容" if self.xy_compat_30 else "有电动 XY"
+
+    def set_xy_compat_30(self, enabled):
+        enabled = bool(enabled)
+        self.xy_compat_30 = enabled
+        self.preferences.update(xy_compat_30=enabled)
+        self.xy_chip.setText(self._xy_chip_text())
+        w = self.workflow
+        if w is not None and w.device is not None and hasattr(w.device, "position_stability_compat"):
+            w.device.position_stability_compat = enabled
+            if not w.busy and w.xy_enabled and w.state != "未连接":
+                if enabled:
+                    self.log("info", "已启用 3/0 位置稳态兼容模式，正在执行只读就绪校验…")
+                    w.verify_ready()
+                elif w.limited_xy():
+                    w._state("通信就绪（硬件单步）", detail="已关闭 3/0 位置稳态兼容模式，恢复标准互锁")
         self.refresh_ui()
 
     # ---------- recovery / lock ----------
