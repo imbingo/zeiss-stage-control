@@ -1,6 +1,6 @@
 # ZEN 原生 Tile Scan 能力验证模块
 
-> **状态声明**：本模块仅完成基于蔡司官方 OAD 规范（`ZEN_API_Documentation_20250509.md`、`proto_2026.5.1`、`proto_2026.11.1`、`zenapi_tileregion.py`）的接口适配、模拟设备全场景自动化测试与 Qt 界面集成。**尚未在真实显微镜设备上完成实机验证**，任何模拟通过结果均不代表实机兼容已确认。
+> **状态声明**：本模块已完成模拟设备全场景自动化测试与 Qt 界面集成，并于 **2026-12-28 在现场 ZEN 3.14 LSM 共聚焦设备上完成阶段①能力检测与阶段②/③小区域 2 图块实机试扫验证**（详见第 5 节）。30×30 mm 大区域整片扫描与完整导航图拼接尚未实机验收。
 
 ## 1. 设计目标与范围边界
 
@@ -59,10 +59,13 @@ TileScan_Test_YYYYMMDD_HHMMSS/
 └── M003.tif
 ```
 
-## 5. 尚未完成实机验证的能力清单
+## 5. 实机验证进展与坐标系基线
 
-1. 真实 ZEN 3.12（`v1beta`）与 ZEN 3.14/3.15（`v1`）Gateway 上 `TilesService` 实际注册状态与反射描述符结构。
-2. 真实 ZEN 在 `TileMode` 下执行 `Clone → Clear → AddRectangleTileRegion` 后的实际图块生成数量与边缘扩展边界。
-3. 真实 LSM 共聚焦 Tile Scan 期间 `MonitorExperiment` 是否逐图块回传完整帧、`frame_position.m` 与 `frame_stage_position` 真实填充情况，以及是否会退化为单张合成图或部分扫描行。
-4. 真实电动 XY 载台在 ZEN 内部 Tile Scan 调度下的运动路径、Z 轴是否保持固定以及急停/软件停止后的实际物理停机行为。
-5. 基于真实设备实测节拍的 30×30 mm（~221 视野）总耗时与内存/磁盘占用。
+- **2026-12-28 实机验证记录（ZEN 3.14 LSM 共聚焦，V2.18.0）**：
+  - 阶段①确认注册 `zen_api.lm.acquisition.v1.TilesService`（`IsTilesExperiment` / `AddRectangleTileRegion` / `Clear` / `AddEllipseTileRegion` / `AddPolygonTileRegion` / `AddPositions` 均可见），以及 `ExperimentService` 与 `ExperimentStreamingService`。
+  - 阶段②/③小区域试扫实测成功通过 `MonitorExperiment` 实时逐图块回传完整 8-bit 灰度图（`576×448`、`scale_x_um = scale_y_um = 4.4368 µm/px`、`M000`/`M001` 附带精确物理 XYZ 坐标与 10% 重叠，$\Delta Y = 1788.92\;\mu\text{m}$，单图块约 `1.52 s`），无需依赖离线 CZI 解析即可支持后续导航图拼接。
+- **载台方向与拼接坐标系基线**：详见 [`docs/hardware/XY载台方向与坐标系规范.md`](../hardware/XY载台方向与坐标系规范.md)（轴组向右移 `X` 增大 ⇒ 测物料左边；轴组向下移 `Y` 增大 ⇒ 测物料上面；默认拼接与点击换算符号均为 `-1`）。
+- **待继续验证项**：
+  1. 单帧图像内部是否受 ZEN 扫描旋转/镜像影响（可通过相邻重叠图块 `M000.tif` / `M001.tif` 互相关核验）。
+  2. 30×30 mm（~221 视野）整片扫描的实际耗时、内存占用与 ZEN 内部运动安全边界。
+
