@@ -29,6 +29,9 @@ class FieldStep:
     def evidence(self):
         return dict(reference_um=self.reference,clearance_um=self.clearance,target_um=self.target)
 
+    def within_clearance(self, travel):
+        return travel+1 <= self.clearance
+
     def validate(self, d, key, p):
         if id(d)!=self.device_id or monotonic()-self.created > 30:
             raise ValueError('连接已变化或确认超过 30 秒')
@@ -44,7 +47,7 @@ class FieldStep:
             travel=abs(p['z_um']-self.reference[2])
         else:
             raise ValueError('仅限单步 XY 或 Z')
-        if not (2 < travel <= 500 and travel+1 <= self.clearance):
+        if not (2 < travel <= 500 and self.within_clearance(travel)):
             raise ValueError('试动须大于 2 µm、不超过 500 µm，且距安全边界至少 1 µm')
 
 
@@ -88,6 +91,11 @@ def before_step(d, step, key, p, report, stop, deadline):
     step.validate(d,key,p)
     report['field_step']=dict(reference_um=step.reference,clearance_um=step.clearance,
                               expected=step.expected,operator_confirmed=True)
+    corridor = getattr(step, 'corridor', None)
+    if corridor:
+        from .compat_step import optics
+        if optics(d) != corridor.optics:
+            raise ValueError('物镜或倍率已变化')
     report['experiment_before']=idle_experiment(d)
     rows=report['before']=[]
     for i in range(2):
@@ -101,6 +109,8 @@ def before_step(d, step, key, p, report, stop, deadline):
         if (dist(row['xy_um'],step.reference[:2])>1 or abs(row['z_um']-step.reference[2])>.5
                 or dist(row['xy_um'],rows[0]['xy_um'])>1 or abs(row['z_um']-rows[0]['z_um'])>.5):
             raise ValueError('读数与现场确认值不符或起点未停稳')
+        if corridor:
+            corridor.check((*row['xy_um'],row['z_um']))
         actual = dist(row['xy_um'],step.target) if key=='move_xy' else abs(row['z_um']-step.target[0])
         if actual<=2 or actual>500:
             raise ValueError('实际行程须大于 2 且不超过 500 µm')
@@ -117,14 +127,18 @@ def verify_field(d, step, key, report, stop, deadline):
         del samples[:-16]
         if row['stage']!=step.expected[0] or row['motion'] not in (0,3,4):
             raise ValueError('状态异常或坐标基准变化')
+        if hasattr(step,'corridor') and row['motion'] not in (0,4):
+            raise ValueError('兼容反馈模式变化，请重新核实')
         if row['motion']==0 and step.expected[1]!=0:
             raise ValueError('运动反馈意外丢失')
         xy=key=='move_xy'
         if not xy and row['motion']==4:
             raise ValueError('Z 单步期间 XY 正在运动')
+        if hasattr(step, 'corridor'):
+            step.corridor.check((*row['xy_um'],row['z_um']))
         offset=dist(row['xy_um'],step.reference[:2])
         dz=abs(row['z_um']-step.reference[2])
-        if (xy and dz>.5) or (not xy and offset>1) or max(offset,dz)>step.clearance:
+        if (xy and dz>.5) or (not xy and offset>1) or (not hasattr(step,'corridor') and max(offset,dz)>step.clearance):
             raise ValueError('非目标轴变化或超出核实区域')
         error=dist(row['xy_um'],step.target) if xy else abs(row['z_um']-step.target[0])
         row['error_um']=error
@@ -135,6 +149,10 @@ def verify_field(d, step, key, report, stop, deadline):
         else:
             stable.append(row)
         if len(stable)==4:
+            if hasattr(step, 'corridor'):
+                from .compat_step import optics
+                if optics(d) != step.corridor.optics:
+                    raise ValueError('试动期间物镜或倍率变化')
             report['experiment_after']=idle_experiment(d)
             if stop.is_set() or monotonic()>=deadline:
                 raise InterruptedError('结果待确认')

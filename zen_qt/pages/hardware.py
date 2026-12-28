@@ -217,12 +217,17 @@ class HardwarePage(StageMonitorMixin, RelativeStepMixin, QWidget):
 
     # ---- operation tree / form ----
 
+    def open_compat(self):
+        self.app.navigate('hardware')
+        items = self.tree.findItems(self.compat_op.title,Qt.MatchExactly|Qt.MatchRecursive,0)
+        self.tree.setCurrentItem(items[0])
+
     def _populate_tree(self):
         groups = {}
         for key, op in OPERATIONS.items():
             groups.setdefault(op.group, []).append(op)
             if key == "read_xy":
-                groups[op.group].extend((self.relative_op,self.monitor_op))
+                groups[op.group].extend((self.relative_op,self.monitor_op,self.compat_op))
         self.tree.clear()
         for group, ops in groups.items():
             parent = QTreeWidgetItem([group])
@@ -248,6 +253,8 @@ class HardwarePage(StageMonitorMixin, RelativeStepMixin, QWidget):
         if not items:
             return
         key = items[0].data(0, Qt.UserRole)
+        if key == self.compat_op.key:
+            return self.setup_monitor(compat=True)
         if key == self.monitor_op.key:
             return self.setup_monitor()
         if key == self.relative_op.key:
@@ -280,7 +287,7 @@ class HardwarePage(StageMonitorMixin, RelativeStepMixin, QWidget):
             self.form.addRow(field.label, entry)
 
     def run(self):
-        if self.op is self.monitor_op:
+        if self.op in (self.monitor_op,self.compat_op):
             return self.toggle_monitor()
         if self.op is self.relative_op:
             return self.execute_relative()
@@ -420,17 +427,19 @@ class HardwarePage(StageMonitorMixin, RelativeStepMixin, QWidget):
                 state = checks.get("StageService.GetStageState", {}).get("enum_name", "未取得")
                 warning = warning or state != "STAGE_STATE_NORMAL" or result.get("partial")
                 detail += " · ZEN 报告需要初始化，请核对坐标基准" if state == "STAGE_STATE_INITIALIZATION_NEEDED" else f" · 载台 {state}"
-            detail += " · 仅供诊断，不解除互锁"
+            if result.get('speed_unsupported'):
+                detail += ' · 设备不支持读取速度'
+            detail += ' · 仅供诊断，不解除互锁'
         if 'field_step' in report:
             self.init_owner=None
             if status=='success':
                 detail='试动读回误差 %.3f µm，仅本次有效，不放行自动运行'%report['completion']['error_um']
-            if self.op is self.monitor_op:
+            if self.op in (self.monitor_op,self.compat_op):
                 self.stage_line.setText(detail)
         if report['operation']=='initialize_stage':
             self.init_owner = None
             detail = report.get('comparison','未取得完整前后状态')+' · '+detail
-            if self.op is self.monitor_op:
+            if self.op in (self.monitor_op,self.compat_op):
                 self.stage_line.setText(detail + (' · 请重新示教坐标' if status=='success' else ''))
         caption = "失败" if status != "success" else ("待核验" if warning else "已返回")
         self.result_pill.set_kind("bad" if status != "success" else ("warn" if warning else "ok"), caption)
