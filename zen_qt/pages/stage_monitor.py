@@ -42,6 +42,7 @@ class StageMonitorMixin:
             layout.addWidget(widget)
         if compat:
             self.op_kind.set_kind('warn','仅手动 · 3/0')
+            self.stage_line.setText('先开始只读监控，确认 3/0 和当前坐标。')
             self.help_label.setText('先开始只读监控，再选择单轴移动。仅限载台 3 / 运动 0，须人工确认停稳。不会自动退让 Z。')
             self.trial_button.setText('单轴移动 · 绝对 / 相对…')
             self.init_button.hide()
@@ -206,12 +207,30 @@ class StageMonitorMixin:
                                      '请再次核对基准与行程。')
                 else:
                     boundary.setText('按当前轴正负两个方向中较小的安全距离填写。')
+            if saved:
+                reset = QPushButton('重新设定基准与余量')
+                reset.setAutoDefault(False)
+                form.addRow(reset)
+                def clear_reference():
+                    nonlocal saved
+                    if w.compat_reference is not saved:
+                        dialog.reject()
+                        return
+                    w.compat_reference = saved = None
+                    reset.setEnabled(False)
+                    check.setChecked(False)
+                    choose_axis()
+                    entries[3].setFocus()
+                reset.clicked.connect(clear_reference)
             choose_axis()
             axis.currentIndexChanged.connect(choose_axis)
             mode.currentIndexChanged.connect(entries[-1].clear)
         preview=label('',wrap=True)
         form.addRow(preview)
         check=QCheckBox('已核实基准、行程、物镜间隙、独占控制、停稳及实验空闲')
+        if compat and row['optics'][1] is None:
+            form.addRow(label('未自动读取到倍率，须人工确认倍率和物镜未切换。',wrap=True))
+            check.setText('已人工核实倍率与物镜、基准、行程、间隙、独占控制、停稳及实验空闲')
         form.addRow(check)
         buttons=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
         go=buttons.button(QDialogButtonBox.Ok)

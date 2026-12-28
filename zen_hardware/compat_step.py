@@ -11,7 +11,7 @@ def coords(row):
 
 def optics(d):
     values = tuple(d.read_optics())
-    if len(values) != 2 or any(v is None or not isfinite(v) for v in values):
+    if len(values) != 2 or values[0] is None or any(v is not None and not isfinite(v) for v in values):
         raise ValueError('物镜或倍率未核实，禁止兼容运动')
     return values
 
@@ -33,7 +33,7 @@ class Corridor:
             raise ValueError('超出首次确认的安全范围或不足 1 µm 余量')
 
     def plan(self, device, current, value, absolute, created):
-        self.check(current, 1)
+        self.check(current)
         target = list(current)
         target[self.axis] = value if absolute else current[self.axis]+value
         z = self.axis == 2
@@ -49,6 +49,11 @@ class Corridor:
 class CompatStep(FieldStep):
     corridor: Corridor
 
+    def within_clearance(self, travel):
+        # The approved interval is fixed around origin, not around each new start.
+        # validate() checks both endpoints and the target reserve below.
+        return travel <= 2*self.corridor.radius
+
     def validate(self, d, key, p):
         super().validate(d, key, p)
         c = self.corridor
@@ -57,7 +62,7 @@ class CompatStep(FieldStep):
         target = (*self.target,self.reference[2]) if key=='move_xy' else (*self.reference[:2],*self.target)
         if any(a != b for i,(a,b) in enumerate(zip(self.reference,target)) if i != c.axis):
             raise ValueError('禁止跨轴移动')
-        c.check(self.reference, 1)
+        c.check(self.reference)
         c.check(target, 1)
 
     def evidence(self):

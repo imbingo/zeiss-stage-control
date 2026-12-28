@@ -120,7 +120,7 @@ def diagnose(device, stop=None):
     speed = checks.get('SimpleStageService.GetSpeed', {})
     err = speed.get('error', {})
     if (err.get('code') == 'FAILED_PRECONDITION'
-            and err.get('server_detail') == 'This parameter is not supported by the device.'):
+            and 'parameter is not supported' in (err.get('server_detail') or '').lower()):
         result['speed_unsupported'] = True
     result["partial"] = bool(result.get("incomplete") or any("error" in c and not
                              (c is speed and result.get('speed_unsupported')) for c in checks.values())

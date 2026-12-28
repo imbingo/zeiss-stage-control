@@ -29,6 +29,9 @@ class FieldStep:
     def evidence(self):
         return dict(reference_um=self.reference,clearance_um=self.clearance,target_um=self.target)
 
+    def within_clearance(self, travel):
+        return travel+1 <= self.clearance
+
     def validate(self, d, key, p):
         if id(d)!=self.device_id or monotonic()-self.created > 30:
             raise ValueError('连接已变化或确认超过 30 秒')
@@ -44,7 +47,7 @@ class FieldStep:
             travel=abs(p['z_um']-self.reference[2])
         else:
             raise ValueError('仅限单步 XY 或 Z')
-        if not (2 < travel <= 500 and travel+1 <= self.clearance):
+        if not (2 < travel <= 500 and self.within_clearance(travel)):
             raise ValueError('试动须大于 2 µm、不超过 500 µm，且距安全边界至少 1 µm')
 
 
@@ -107,7 +110,7 @@ def before_step(d, step, key, p, report, stop, deadline):
                 or dist(row['xy_um'],rows[0]['xy_um'])>1 or abs(row['z_um']-rows[0]['z_um'])>.5):
             raise ValueError('读数与现场确认值不符或起点未停稳')
         if corridor:
-            corridor.check((*row['xy_um'],row['z_um']), 1)
+            corridor.check((*row['xy_um'],row['z_um']))
         actual = dist(row['xy_um'],step.target) if key=='move_xy' else abs(row['z_um']-step.target[0])
         if actual<=2 or actual>500:
             raise ValueError('实际行程须大于 2 且不超过 500 µm')
@@ -135,7 +138,7 @@ def verify_field(d, step, key, report, stop, deadline):
             step.corridor.check((*row['xy_um'],row['z_um']))
         offset=dist(row['xy_um'],step.reference[:2])
         dz=abs(row['z_um']-step.reference[2])
-        if (xy and dz>.5) or (not xy and offset>1) or max(offset,dz)>step.clearance:
+        if (xy and dz>.5) or (not xy and offset>1) or (not hasattr(step,'corridor') and max(offset,dz)>step.clearance):
             raise ValueError('非目标轴变化或超出核实区域')
         error=dist(row['xy_um'],step.target) if xy else abs(row['z_um']-step.target[0])
         row['error_um']=error
