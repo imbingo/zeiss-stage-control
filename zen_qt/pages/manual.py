@@ -74,6 +74,8 @@ class ManualPage(QWidget):
         rl.addWidget(self.xy)
         rl.addWidget(self.z)
         motion.add(row)
+        motion.add(QPushButton('XYZ 兼容移动…', clicked=lambda: app.pages['hardware'].open_compat(),
+                               toolTip='仅限 3/0，进入独立单轴确认窗口，不执行本页目标'))
         reads = QWidget()
         rr = hbox(reads, margins=0)
         rr.addWidget(QPushButton("读取当前位置", clicked=self.read))

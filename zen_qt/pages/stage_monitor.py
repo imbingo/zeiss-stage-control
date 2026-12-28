@@ -12,17 +12,18 @@ from ..widgets import label
 
 
 class StageMonitorMixin:
+    compat_op = Operation('compat_xyz','XYZ 兼容移动','位置',xy_required=True)
     monitor_op = Operation('stage_monitor','XY 监控与初始化','位置',xy_required=True)
     stage_timer = None
     stage_tag = None
     init_owner = None
 
-    def setup_monitor(self):
+    def setup_monitor(self, compat=False):
         if self.stage_timer is None:
             self.stage_timer = QTimer(self)
             self.stage_timer.setInterval(500)
             self.stage_timer.timeout.connect(self.poll_stage)
-        self.op = self.monitor_op
+        self.op = self.compat_op if compat else self.monitor_op
         self.op_title.setText(self.op.title)
         self.op_kind.set_kind('warn','全轴运动风险')
         self.help_label.setText('监控只读，可在 ZEN 正常操作时观察。载台 5 表示坐标可能不可靠，运动 0 表示未提供，不能据此判断停稳。')
@@ -39,8 +40,13 @@ class StageMonitorMixin:
         self.init_button.setToolTip('可能大范围运动。ZEN 已校准时请先核实厂商规程，勿盲目初始化。')
         for widget in (self.interval,self.trial_button,self.init_button):
             layout.addWidget(widget)
+        if compat:
+            self.op_kind.set_kind('warn','仅手动 · 3/0')
+            self.help_label.setText('先开始只读监控，再选择单轴移动。仅限载台 3 / 运动 0，须人工确认停稳。不会自动退让 Z。')
+            self.trial_button.setText('单轴移动 · 绝对 / 相对…')
+            self.init_button.hide()
         self.form.addRow(tools)
-        self.approved.setVisible(True)
+        self.approved.setVisible(not compat)
         self.approved.setText('已按设备规程核实停稳、无其他任务及全行程安全')
         self.run_button.setText('开始只读监控')
 
@@ -54,7 +60,7 @@ class StageMonitorMixin:
         self.stage_tag = self.stage_row = None
         if self.stage_timer is not None:
             self.stage_timer.stop()
-        if self.op is self.monitor_op:
+        if self.op in (self.monitor_op,self.compat_op):
             self.approved.setChecked(False)
             self.run_button.setText('开始只读监控')
             self.stage_line.setText('监控已停止，历史读数见日志。')
@@ -81,7 +87,7 @@ class StageMonitorMixin:
 
     def owner_valid(self):
         w, generation, session = self.stage_owner
-        return (self.isVisible() and self.op is self.monitor_op and w is self.app.workflow
+        return (self.isVisible() and self.op in (self.monitor_op,self.compat_op) and w is self.app.workflow
                 and getattr(w,"action_generation",0) == generation and self.session is session
                 and session.library and session.library.device is w.device)
 
@@ -93,8 +99,17 @@ class StageMonitorMixin:
             self.stage_tag = 'monitor_' + uuid4().hex
             try:
                 session = self.session
+                compat = self.op is self.compat_op
                 def logged_sample(device):
                     row = monitor(device)
+                    if compat:
+                        from zen_hardware.compat_step import optics
+                        old = device._timeout
+                        try:
+                            device._timeout = 1
+                            row['optics'] = optics(device)
+                        finally:
+                            device._timeout = old
                     session.append(dict(event='stage_monitor',simulated=w.simulated,**row))
                     return row
                 w.read_only(self.stage_tag,logged_sample)
@@ -105,6 +120,9 @@ class StageMonitorMixin:
         self.stage_tag = self.stage_row = None
         if not self.owner_valid():
             return self.end_monitor()
+        w = self.app.workflow
+        if w.compat_reference and (error is not None or not w.compat_reference.matches(w,self.session,row)):
+            w.compat_reference = None
         if error is not None:
             self.end_monitor()
             self.stage_line.setText('监控中断：'+str(error))
@@ -130,6 +148,10 @@ class StageMonitorMixin:
             return
         row=self.stage_row[0]
         state=(row['stage'],row['motion'])
+        compat = self.op is self.compat_op
+        if compat and (state != (3,0) or 'optics' not in row):
+            self.result_info.setText('兼容移动仅允许 3/0，其他状态请检查设备或使用标准模式。')
+            return
         if state not in ((3,3),(3,0),(5,0),(5,3)):
             self.result_info.setText('状态未知、故障或运动中，禁止试动。')
             return
@@ -146,12 +168,47 @@ class StageMonitorMixin:
         axis=QComboBox()
         axis.addItems(['X','Y','Z'])
         form.addRow('单轴试动',axis)
+        if compat:
+            from zen_hardware.compat_step import Corridor, coords
+            current = coords(row)
+            saved = w.compat_reference
+            mode = QComboBox()
+            mode.addItems(['相对位移','绝对目标'])
+            form.addRow('输入方式',mode)
+            dialog.setWindowTitle(('模拟' if w.simulated else '现场')+' · XYZ 兼容移动 · 不自动退让 Z')
+            form.addRow(label('对照 ZEN 核实 XYZ。XY 移动须确认当前 Z 为安全转场高度。'
+                              '单步 >2 至 500 µm，距边界至少 1 µm。',wrap=True))
         entries=[]
         names=('ZEN 当前 X','ZEN 当前 Y','ZEN 当前 Z','已核实的双向安全余量','带符号位移')
+        if compat:
+            names = ('当前 X','当前 Y','当前 Z','本轴双向安全余量','位移或目标')
         for name in names:
             entry=QLineEdit()
             form.addRow(name+' (µm)',entry)
             entries.append(entry)
+        if compat:
+            for entry,value in zip(entries,current):
+                entry.setText(str(value))
+                entry.setReadOnly(True)
+            if saved:
+                axis.setCurrentIndex(saved.corridor.axis)
+            boundary = label('',wrap=True)
+            form.addRow(boundary)
+            def choose_axis():
+                entries[-1].clear()
+                reuse = saved and saved.corridor.axis == axis.currentIndex()
+                entries[3].setReadOnly(bool(reuse))
+                entries[3].setText(str(saved.corridor.radius) if reuse else '')
+                if reuse:
+                    c = saved.corridor
+                    center = c.origin[c.axis]
+                    boundary.setText(f'沿用首次边界 {center-c.radius:.3f} 至 {center+c.radius:.3f} µm。'
+                                     '请再次核对基准与行程。')
+                else:
+                    boundary.setText('按当前轴正负两个方向中较小的安全距离填写。')
+            choose_axis()
+            axis.currentIndexChanged.connect(choose_axis)
+            mode.currentIndexChanged.connect(entries[-1].clear)
         preview=label('',wrap=True)
         form.addRow(preview)
         check=QCheckBox('已核实基准、行程、物镜间隙、独占控制、停稳及实验空闲')
@@ -176,6 +233,10 @@ class StageMonitorMixin:
                 numbers.append(value)
             x,y,z,limit,delta=numbers
             i=axis.currentIndex()
+            if compat:
+                c = (saved.corridor if saved and saved.corridor.axis == i else
+                     Corridor(i,current,limit,row['optics']))
+                return c.plan(w.device,current,delta,mode.currentIndex()==1,created)
             target=list((x,y,z))
             target[i]+=delta
             key='move_z' if i==2 else 'move_xy'
@@ -219,6 +280,8 @@ class StageMonitorMixin:
         try:
             if epoch!=self.stage_epoch or not self.owner_valid() or w.busy:
                 raise ValueError('设备忙或会话已变化，未排队。请重新监控。')
+            if compat and w.compat_reference is not saved:
+                raise ValueError('兼容基准已失效，请重新监控')
             key,p,step=plan(confirmed_at)
             w.run_hardware_test(self.session,key,p,confirmed=True,timeout_s=self.timeout.value(),relative=step)
             self.init_owner=w,w.action_generation

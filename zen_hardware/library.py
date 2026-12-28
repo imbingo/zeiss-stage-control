@@ -284,6 +284,12 @@ class HardwareTestSession:
                 path = pending_step(self.root,self.simulated)
                 write_json(path,{'operation_id':identity,'key':key})
                 owned_marker=path
+                # A slow journal flush must not leave stale compatibility evidence.
+                if hasattr(relative, 'corridor'):
+                    proof = {}
+                    device._timeout = min(1, max(.001, started+timeout-monotonic()))
+                    before_step(device,relative,key,p,proof,stop,min(started+timeout,started+6))
+                    report['dispatch_samples'] = proof['before']
                 # fsync may take time. Recheck immediately before dispatch.
                 relative.validate(device,key,p)
                 device._timeout=started+timeout-monotonic()

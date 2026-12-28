@@ -29,6 +29,7 @@ class Recipe:
 class Workflow:
     def __init__(self, device, root, *, simulated, validate, fit):
         self.device = device
+        self.compat_reference = None
         self.root = root
         self.simulated = simulated
         self.validate = validate
@@ -59,7 +60,9 @@ class Workflow:
         if self._stopping_xy.locked() or not self._gate.acquire(blocking=False):
             raise RuntimeError("已有设备任务")
         self.task_kind=kind
-        if kind!='read_only':self.action_generation=getattr(self,'action_generation',0)+1
+        if kind!='read_only':
+            self.compat_reference = None
+            self.action_generation=getattr(self,'action_generation',0)+1
         self._stop.clear()
 
         def worker():
@@ -120,6 +123,8 @@ class Workflow:
         }
 
     def _state(self, state, index=0, detail=""):
+        if state != "通信就绪（硬件单步）":
+            self.compat_reference = None
         self.state = state
         self.events.put(("state", state, index, detail))
 
@@ -374,6 +379,7 @@ class Workflow:
         Thread(target=send,daemon=False).start()
 
     def stop(self):
+        self.compat_reference = None
         if self.busy:
             self._stop.set()
             self.events.put(("stop", "已请求停止后续采集"))
@@ -537,7 +543,12 @@ class Workflow:
         """Use the same device task gate as both production measurement flows."""
         if session.library is None or session.library.device is not self.device:
             raise ValueError("测试会话与当前设备不一致，请重新绑定")
+        from zen_hardware.compat_step import CompatStep, Reference, coords
+        compat = isinstance(relative, CompatStep)
+        if compat and self.state in ('未连接','设备状态待确认'):
+            raise ValueError('请先完成连接及恢复核验')
         def action():
+            generation = self.action_generation
             try:
                 extra = {'relative':relative} if relative is not None else {}
                 report=session.execute(operation,parameters,confirmed=confirmed,timeout_s=timeout_s,stop=self._stop, **extra)
@@ -565,6 +576,11 @@ class Workflow:
                 self._state('就绪',detail='硬件操作已通过只读完成检查')
             elif report['writes'] and self.state not in ('就绪','完成','已中止'):
                 self._state('通信就绪（硬件单步）',detail='通道已连接；请执行只读就绪校验')
+            if (compat and report['status']=='success' and not report['recovery_required']
+                    and self.state=='通信就绪（硬件单步）' and not self._stop.is_set()
+                    and report.get('completion',{}).get('verified')):
+                self.compat_reference = Reference(session, self.device, generation,
+                                                  relative.corridor, coords(report['after'][-1]))
             self._save_capabilities()
             self.events.put(("hardware_result",report))
         self._launch(action,kind="hardware")

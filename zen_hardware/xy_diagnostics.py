@@ -117,6 +117,12 @@ def diagnose(device, stop=None):
         remaining()
     except TimeoutError:
         result["incomplete"] = "诊断超时，剩余项目未完成"
-    result["partial"] = bool(result.get("incomplete") or any("error" in c for c in checks.values())
+    speed = checks.get('SimpleStageService.GetSpeed', {})
+    err = speed.get('error', {})
+    if (err.get('code') == 'FAILED_PRECONDITION'
+            and err.get('server_detail') == 'This parameter is not supported by the device.'):
+        result['speed_unsupported'] = True
+    result["partial"] = bool(result.get("incomplete") or any("error" in c and not
+                             (c is speed and result.get('speed_unsupported')) for c in checks.values())
                              or result.get("stream_status") not in ("END", "LIMIT", "DEADLINE_EXCEEDED"))
     return result
