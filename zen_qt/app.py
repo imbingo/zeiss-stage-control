@@ -62,7 +62,7 @@ class WorkbenchWindow(QMainWindow):
         self._live_z = None
         self._live_xy = None
 
-        self.setWindowTitle("LSM测量工作站 v2.18.0")
+        self.setWindowTitle("LSM测量工作站 v2.19.0")
         self.resize(1600, 980)
         self.setMinimumSize(1000, 620)
         self.setStyleSheet(theme.QSS)
@@ -242,12 +242,18 @@ class WorkbenchWindow(QMainWindow):
         # retain event handlers and shared workflow ownership.
         from PySide6.QtWidgets import QTabWidget
         from .pages.manual import ManualPage
+        from .pages.nav_map import NavMapPage
         self.equipment_tabs=QTabWidget()
         self.pages['manual']=ManualPage(self)
-        for key,title in [('device','设备概览'),('manual','手动运动'),('hardware','采集与通讯测试'),('tilt','独立测角测试'),('marks','单点采图测试')]:
+        self.pages['navmap']=NavMapPage(self)
+        self._equipment_tab_keys = ['device','manual','navmap','hardware','tilt','marks']
+        for key,title in [('device','设备概览'),('manual','手动运动'),('navmap','导航地图'),('hardware','采集与通讯测试'),('tilt','独立测角测试'),('marks','单点采图测试')]:
             if key in self.page_containers:self.page_containers[key].takeWidget()
-            tab_scroll=QScrollArea();tab_scroll.setWidgetResizable(True);tab_scroll.setFrameShape(QFrame.NoFrame);tab_scroll.setWidget(self.pages[key])
-            self.equipment_tabs.addTab(tab_scroll,title)
+            if key == 'navmap':
+                self.equipment_tabs.addTab(self.pages[key], title)
+            else:
+                tab_scroll=QScrollArea();tab_scroll.setWidgetResizable(True);tab_scroll.setFrameShape(QFrame.NoFrame);tab_scroll.setWidget(self.pages[key])
+                self.equipment_tabs.addTab(tab_scroll,title)
         self.equipment_tabs.currentChanged.connect(self._equipment_changed)
         self.page_containers['device'].setWidget(self.equipment_tabs)
         for key in ('hardware','tilt','marks'):self.nav_buttons[key].hide()
@@ -256,7 +262,7 @@ class WorkbenchWindow(QMainWindow):
     # ---------- navigation / logging ----------
 
     def _equipment_changed(self,index):
-        key=['device','manual','hardware','tilt','marks'][index]
+        key=self._equipment_tab_keys[index]
         page=self.pages[key]
         if hasattr(page,'on_show'):page.on_show()
 
@@ -271,13 +277,19 @@ class WorkbenchWindow(QMainWindow):
         self.navigate("sequence")
         (self.operator_edit if self.sample_edit.text().strip() else self.sample_edit).setFocus()
 
+    def open_in_navmap(self, folder):
+        self.navigate("navmap")
+        nav_page = self.pages.get("navmap")
+        if nav_page is not None and folder:
+            nav_page.load_tile_folder(folder)
+
     def navigate(self, key):
         from .action_feedback import cancel_pending
         for name,page in self.pages.items():
             if name!=key:cancel_pending(page)
         original=key
-        if hasattr(self,'equipment_tabs') and key in ('hardware','tilt','marks','manual'):
-            self.equipment_tabs.setCurrentIndex(['device','manual','hardware','tilt','marks'].index(key));key='device'
+        if hasattr(self,'equipment_tabs') and key in ('hardware','tilt','marks','manual','navmap'):
+            self.equipment_tabs.setCurrentIndex(self._equipment_tab_keys.index(key));key='device'
         elif original == 'device' and hasattr(self, 'equipment_tabs'):
             self.equipment_tabs.setCurrentIndex(0)
         self.stack.setCurrentWidget(self.page_containers[key])
@@ -304,7 +316,7 @@ class WorkbenchWindow(QMainWindow):
     def export_diagnostic_bundle(self):
         from PySide6.QtWidgets import QFileDialog
         bundle = {"kind": "diagnostic_bundle", "exported_at": utc_now(),
-                  "software": "LSM测量工作站 v2.18.0 (Qt)",
+                  "software": "LSM测量工作站 v2.19.0 (Qt)",
                   "simulated": bool(self.workflow and self.workflow.simulated),
                   "xy_mode": self.xy_mode,
                   "xy_compat_30": self.xy_compat_30,

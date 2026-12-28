@@ -270,6 +270,9 @@ class TileVerifyDialog(QDialog):
         self.open_dir_button = QPushButton("打开输出目录", clicked=self._open_output_dir)
         self.open_dir_button.setEnabled(False)
         crl.addWidget(self.open_dir_button)
+        self.open_navmap_button = QPushButton("在导航地图中打开", clicked=self._open_in_navmap)
+        self.open_navmap_button.setEnabled(False)
+        crl.addWidget(self.open_navmap_button)
         lay.addWidget(confirm_row)
 
         split = QSplitter(Qt.Horizontal)
@@ -649,11 +652,20 @@ class TileVerifyDialog(QDialog):
                 lines.append("  • " + str(issue))
         self.timing_view.setPlainText("\n".join(lines))
         self.open_dir_button.setEnabled(bool(report.get("output_dir")))
+        self.open_navmap_button.setEnabled(bool(report.get("output_dir")) and bool(tiles))
         self.status_banner.setText(
             f"阶段③结束：{report.get('verdict')} · 收到 {len(tiles)} 个图块。"
         )
         if tiles:
             self.tile_table.selectRow(0)
+
+    def _open_in_navmap(self):
+        if not self._trial_report:
+            return
+        out_dir = self._trial_report.get("output_dir")
+        if out_dir and hasattr(self.app, "open_in_navmap"):
+            self.app.open_in_navmap(out_dir)
+            self.accept()
 
     def _on_tile_selected(self):
         if not self._trial_report:

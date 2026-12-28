@@ -144,7 +144,7 @@ class AutoCompat30UITests(unittest.TestCase):
 
                 # Verify clicking left nav 'device' from a sub-tab returns to 设备概览 (index 0)
                 win.navigate("hardware")
-                self.assertEqual(win.equipment_tabs.currentIndex(), 2)
+                self.assertEqual(win._equipment_tab_keys[win.equipment_tabs.currentIndex()], "hardware")
                 win.navigate("device")
                 self.assertEqual(win.equipment_tabs.currentIndex(), 0)
             finally:
