@@ -18,8 +18,9 @@ def server_detail(status, detail):
                  r'(?:^|\s)/(?:[^ /]+/)+|\b(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]+')
     if re.search(sensitive,detail):
         return '[敏感详情已隐藏]'
+    uuid_pat = r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
     for value in re.findall(r'[a-zA-Z0-9+/=_-]{32,}',detail):
-        if not (value.isalpha() or re.fullmatch(r'[A-Z]+(?:_[A-Z0-9]+)+',value)):
+        if not (value.isalpha() or re.fullmatch(r'[A-Z]+(?:_[A-Z0-9]+)+',value) or re.fullmatch(uuid_pat,value)):
             return '[敏感详情已隐藏]'
     return ' '.join(detail.split())[:300]
 

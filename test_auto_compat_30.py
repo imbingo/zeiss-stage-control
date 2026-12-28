@@ -151,5 +151,113 @@ class AutoCompat30UITests(unittest.TestCase):
                 win.close()
 
 
+class Zen314FieldFixTests(unittest.TestCase):
+    def test_uuid_not_redacted_while_secrets_stay_redacted(self):
+        import grpc
+        from zen_hardware.rpc_diagnostics import server_detail
+
+        uuid_msg = "Experiment 6b5edec9-371d-4178-8428-d4d4b22a8016 is not running"
+        self.assertEqual(server_detail(grpc.StatusCode.INVALID_ARGUMENT, uuid_msg), uuid_msg)
+        self.assertEqual(
+            server_detail(grpc.StatusCode.INVALID_ARGUMENT, "Bearer abcdefghijklmnopqrstuvwxyz0123456789"),
+            "[敏感详情已隐藏]",
+        )
+
+    def test_load_experiment_strips_whitespace(self):
+        from types import SimpleNamespace
+        from zen_hardware.gateway import GatewayDevice
+
+        captured = []
+        dev = GatewayDevice(lambda: None)
+        dev._experiments = SimpleNamespace(
+            Load=lambda req, timeout=None: (captured.append(req.experiment_name), SimpleNamespace(experiment_id="eid-1"))[1]
+        )
+        dev.load_experiment("  1  ")
+        self.assertEqual(captured, ["1"])
+        self.assertEqual(dev._experiment_id, "eid-1")
+
+    def test_completion_and_verify_ready_handle_getstatus_invalid_argument_on_load_or_stale_id(self):
+        import grpc
+        from threading import Event
+        from zen_hardware import Motion
+        from zen_hardware.completion import verify_completion
+        from zen_hardware.rpc_diagnostics import GatewayCallError
+
+        class FakeDevice:
+            xy_enabled = False
+            _experiment_id = "6b5edec9-371d-4178-8428-d4d4b22a8016"
+            _timeout = 2.0
+
+            def read_z(self):
+                return 0.001
+
+            def motion_state(self):
+                return Motion.IDLE
+
+            def call_hardware_operation(self, op, params):
+                if op == "experiment_status":
+                    raise GatewayCallError(
+                        "zen_api.acquisition.v1beta.ExperimentService.GetStatus",
+                        grpc.StatusCode.INVALID_ARGUMENT,
+                        "Experiment not active",
+                    )
+                raise AssertionError(op)
+
+        dev = FakeDevice()
+        # 1. load_experiment passes without failing on GetStatus INVALID_ARGUMENT
+        res_load = verify_completion(dev, "load_experiment", {}, 2.0, Event())
+        self.assertTrue(res_load["verified"])
+        self.assertEqual(dev._experiment_id, "6b5edec9-371d-4178-8428-d4d4b22a8016")
+
+        # 2. run_experiment STILL strictly fails on GetStatus INVALID_ARGUMENT
+        with self.assertRaises(GatewayCallError):
+            verify_completion(dev, "run_experiment", {}, 2.0, Event())
+
+        # 3. readiness clears stale _experiment_id and succeeds
+        res_ready = verify_completion(dev, "readiness", {}, 2.0, Event())
+        self.assertTrue(res_ready["verified"])
+        self.assertIsNone(dev._experiment_id)
+
+    def test_set_af_parameters_omits_relative_search_range_when_limits_given(self):
+        from types import SimpleNamespace
+        from zen_hardware.gateway import GatewayDevice
+
+        sent = []
+        dev = GatewayDevice(lambda: None)
+        dev._experiment_id = "orig-1"
+        dev._experiments = SimpleNamespace(
+            Clone=lambda req, timeout=None: SimpleNamespace(experiment_id="clone-1")
+        )
+        stored = SimpleNamespace(
+            auto_focus_mode=1,
+            contrast_measure=1,
+            search_strategy="Full",
+            autofocus_sampling=1,
+            relative_range_is_automatic=False,
+            relative_search_range=0.0,
+            lower_limit=0.001,
+            upper_limit=0.002,
+        )
+
+        def fake_af_rpc(method, req, timeout, template=None):
+            if method == "GetAutofocusParameters":
+                return stored
+            if method == "SetAutofocusParameters":
+                sent.append(req)
+                stored.lower_limit = req.lower_limit.value
+                stored.upper_limit = req.upper_limit.value
+                stored.relative_range_is_automatic = req.relative_range_is_automatic.value
+                return SimpleNamespace()
+            raise AssertionError(method)
+
+        dev._af_rpc = fake_af_rpc
+        out = dev.prepare_mark_experiment("", 0.0012, 0.0018, reuse_loaded=True)
+        self.assertEqual(out["experiment_id"], "clone-1")
+        self.assertEqual(len(sent), 1)
+        self.assertFalse(sent[0].HasField("relative_search_range"))
+        self.assertTrue(sent[0].HasField("lower_limit"))
+        self.assertTrue(sent[0].HasField("upper_limit"))
+
+
 if __name__ == "__main__":
     unittest.main()

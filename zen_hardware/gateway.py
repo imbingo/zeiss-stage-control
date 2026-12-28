@@ -337,10 +337,13 @@ class GatewayDevice(GatewayMarkMixin, GatewayControlsMixin, RpcDiagnosticsMixin)
     def load_experiment(self, name):
         from zen_api.acquisition.v1beta.experiment_service_pb2 import ExperimentServiceLoadRequest
 
+        clean_name = str(name).strip()
+        if not clean_name:
+            raise ValueError("实验名称不能为空")
         self._experiment_id = None
         self._prepared_af = None
         reply = self._rpc("zen_api.acquisition.v1beta.ExperimentService.Load", self._experiments.Load,
-            ExperimentServiceLoadRequest(experiment_name=name), timeout=self._timeout
+            ExperimentServiceLoadRequest(experiment_name=clean_name), timeout=self._timeout
         )
         if not reply.experiment_id:
             raise RuntimeError("Gateway 未返回已加载的实验 ID")
