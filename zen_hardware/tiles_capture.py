@@ -419,7 +419,14 @@ def run_tile_scan_trial(
             stop_requested = True
             completion_state = "stopped_before_start"
         else:
-            future = _start_tile_run_future(device, cloned_id, output_name, timeout_s)
+            from uuid import uuid4
+
+            effective_output_name = (
+                f"TileScan_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:6]}"
+                if not output_name or output_name == "TileScan_Trial"
+                else str(output_name)
+            )
+            future = _start_tile_run_future(device, cloned_id, effective_output_name, timeout_s)
             while True:
                 if stop.is_set() and not stop_requested:
                     stop_requested = True

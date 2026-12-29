@@ -623,6 +623,7 @@ class QuickNavScanDialog(QDialog):
                     stop_event=w._stop,
                     recovery_locked=self.app.locked(),
                     safety_confirmed=True,
+                    max_region_um=35000.0,
                 )
                 self._pending.append(("ok", rep))
             except Exception as exc:
@@ -636,8 +637,17 @@ class QuickNavScanDialog(QDialog):
             self._busy = False
             self.start_btn.setEnabled(True)
             if kind == "ok":
-                self.result_report = payload
-                self.accept()
+                if not payload.get("tiles"):
+                    issues = "；".join(str(x) for x in (payload.get("issues") or []))
+                    self.status_label.setText(
+                        f"扫描未获取到有效图块（verdict={payload.get('verdict')}）：{issues or '详见 report.json'}"
+                    )
+                    if payload.get("requires_recovery_verification") and self.app.workflow is not None:
+                        self.app.workflow.state = "设备状态待确认"
+                        self.app.refresh_ui()
+                else:
+                    self.result_report = payload
+                    self.accept()
             else:
                 self.status_label.setText(f"扫描失败：{payload}")
 
