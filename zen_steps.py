@@ -36,6 +36,8 @@ CATALOG = {
             ("center_um", "搜索中心 Z · µm（空=当前）", "optional", ""),
             ("half_um", "AF 半范围 · µm", "positive", 5),
             ("timeout_s", "AF 超时 · s", "positive", 30),
+            ("af_photo", "AF 成功后拍一张共聚焦图（每点每面）", "bool", False),
+            ("af_photo_timeout_s", "拍照超时 · s", "positive", 60),
         ],
     ),
     "zstack": (
@@ -72,6 +74,8 @@ CATALOG = {
         "共聚焦扫描物料角度",
         [
             ("scan_mode", "测高模式", "scan_mode", "af"),
+            ("af_photo", "AF 成功后拍一张共聚焦图（每点每面）", "bool", False),
+            ("af_photo_timeout_s", "拍照超时 · s", "positive", 60),
             ("experiment", "ZEN 实验名称", "text", ""),
             ("z_um", "初始 / 固定搜索中心 Z · µm", "number", ""),
             ("predict_plane", "启用四点预扫描平面预测", "bool", False),
@@ -89,6 +93,8 @@ CATALOG = {
     "measure_heights": (
         "测量与判断", "多面高度扫描", [
             ("scan_mode", "测高模式", "scan_mode", "af"),
+            ("af_photo", "AF 成功后拍一张共聚焦图（每点每面）", "bool", False),
+            ("af_photo_timeout_s", "拍照超时 · s", "positive", 60),
             ("surface_count", "测量面数", "surface_count", 3),
             ("xy_mode", "点位方式", "height_mode", "motorized"),
             ("surfaces", "各面实验与初始 Z", "height_faces", [
@@ -637,6 +643,9 @@ def capability_issues(plan, device):
             errors.append(path + "：当前设备没有电动 XY")
         if kind == "set_gain":
             errors.append(path + "：主增益接口待适配")
+        photo = uses_af and p.get("af_photo")
+        if photo and not callable(getattr(device, "capture_frame", None)):
+            errors.append(path + "：缺少 AF 后共聚焦单帧采集适配")
         if uses_zstack and not callable(getattr(device, "capture_stack", None)):
             errors.append(path + "：缺少已验证 Z-stack 采集适配")
         if services is not None:
@@ -660,7 +669,7 @@ def capability_issues(plan, device):
             ):
                 errors.append(path + "：缺少实验服务")
             if (
-                (kind in ("capture_upper", "capture_lower") or uses_zstack)
+                (kind in ("capture_upper", "capture_lower") or uses_zstack or photo)
                 and "zen_api.acquisition.v1beta.ExperimentStreamingService"
                 not in services
             ):

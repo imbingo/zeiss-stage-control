@@ -267,7 +267,7 @@ class QtRegressionTests(unittest.TestCase):
             self.assertTrue(_wait(lambda: not self.w.workflow.busy))
 
     def test_small_window_scrolls_and_can_fold_log(self):
-        self.w.resize(1366, 740)
+        self.w.resize(1200, 740)
         self.w.show()
         self.w.navigate('marks')
         _app().processEvents()
