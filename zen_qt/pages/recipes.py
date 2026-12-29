@@ -115,6 +115,8 @@ class RecipesPage(QWidget):
             )
         self.import_button.setMenu(self.import_menu)
         head.addWidget(self.import_button)
+        from .results_panel import configure
+        head.addWidget(QPushButton("结果显示…", clicked=lambda: configure(self)))
         meta = QWidget()
         ml = hbox(meta, margins=0)
         self.meta_name = label("请选择或新建配方")
