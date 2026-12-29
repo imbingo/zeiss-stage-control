@@ -132,6 +132,25 @@ def sanitize(value):
         rev = last_recipe.get('revision')
         if rid is not None and type(rev) is int and rev >= 1:
             result['last_recipe'] = {'recipe_id': rid, 'revision': rev}
+    nav_map = value.get('nav_map', {})
+    if isinstance(nav_map, dict):
+        saved_nav = {}
+        if nav_map.get('x_sign') in (-1, 1):
+            saved_nav['x_sign'] = nav_map['x_sign']
+        if nav_map.get('y_sign') in (-1, 1):
+            saved_nav['y_sign'] = nav_map['y_sign']
+        for bkey in ('flip_tile_x', 'flip_tile_y', 'show_tile_grid', 'grid_serpentine'):
+            if type(nav_map.get(bkey)) is bool:
+                saved_nav[bkey] = nav_map[bkey]
+        for ikey in ('grid_rows', 'grid_cols'):
+            iv = nav_map.get(ikey)
+            if type(iv) is int and 1 <= iv <= 50:
+                saved_nav[ikey] = iv
+        exp_name = text(nav_map.get('experiment_name'))
+        if exp_name is not None:
+            saved_nav['experiment_name'] = exp_name
+        if saved_nav:
+            result['nav_map'] = saved_nav
     return result
 
 

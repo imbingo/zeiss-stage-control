@@ -56,22 +56,45 @@ def verify_completion(device, operation, parameters, timeout_s, stop, *, evidenc
             if needs_status:
                 if not exp:
                     raise ValueError("缺少用于确认采集结束的实验 ID")
-                reply = read(
-                    device.call_hardware_operation,
-                    "experiment_status",
-                    {"experiment_id": exp},
-                )
-                status = reply.get("status", reply)
-                if (
-                    type(status.get("is_experiment_running")) is not bool
-                    or type(status.get("is_acquisition_running")) is not bool
-                ):
-                    raise ValueError("实验状态未明确提供运行标志")
-                idle = (
-                    not status["is_experiment_running"]
-                    and not status["is_acquisition_running"]
-                )
-                observations["experiment_status"] = status
+                try:
+                    reply = read(
+                        device.call_hardware_operation,
+                        "experiment_status",
+                        {"experiment_id": exp},
+                    )
+                except Exception as err:
+                    code = getattr(err, "status", None)
+                    if code is None and callable(getattr(err, "code", None)):
+                        try:
+                            code = err.code()
+                        except Exception:
+                            code = None
+                    code_name = getattr(code, "name", "")
+                    if operation in ("load_experiment", "readiness") and code_name in ("INVALID_ARGUMENT", "NOT_FOUND"):
+                        # ZEN 3.14 returns INVALID_ARGUMENT for GetStatus on a freshly Load-ed
+                        # (not yet run) or disposed experiment ID.
+                        if operation == "readiness" and getattr(device, "_experiment_id", None) == exp:
+                            device._experiment_id = None
+                        observations["experiment_status"] = {
+                            "unavailable_before_run": operation == "load_experiment",
+                            "stale_id_cleared": operation == "readiness",
+                            "code": code_name,
+                        }
+                        reply = None
+                    else:
+                        raise
+                if reply is not None:
+                    status = reply.get("status", reply)
+                    if (
+                        type(status.get("is_experiment_running")) is not bool
+                        or type(status.get("is_acquisition_running")) is not bool
+                    ):
+                        raise ValueError("实验状态未明确提供运行标志")
+                    idle = (
+                        not status["is_experiment_running"]
+                        and not status["is_acquisition_running"]
+                    )
+                    observations["experiment_status"] = status
             target_ok = True
             if operation == "move_z":
                 target_ok = abs(z - parameters["z_um"] * 1e-6) <= 0.5e-6

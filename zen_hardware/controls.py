@@ -90,12 +90,12 @@ class GatewayControlsMixin:
             # `template=reply` additionally seeds the dynamic request for
             # versioned variants (e.g. v1beta) with schema-native values.
             scalar=lambda name:getattr(getattr(reply,name,None),'value',getattr(reply,name,None))
+            # ZEN 3.14 rejects specifying relative_search_range together with lower_limit/upper_limit.
             values=dict(experiment_id=p['experiment_id'],
                     autofocus_mode=reply.auto_focus_mode, contrast_measure=reply.contrast_measure,
                     autofocus_sampling=reply.autofocus_sampling,
                     search_strategy=getattr(reply,'search_strategy','') or 'Full',
                     relative_range_is_automatic=BoolValue(value=False),
-                    relative_search_range=DoubleValue(value=(p['high_um']-p['low_um'])*1e-6),
                     lower_limit=DoubleValue(value=p['low_um']*1e-6),upper_limit=DoubleValue(value=p['high_um']*1e-6))
             for name,wrapper in (('offset',DoubleValue),('use_acquisition_roi',BoolValue)):
                 value=scalar(name)

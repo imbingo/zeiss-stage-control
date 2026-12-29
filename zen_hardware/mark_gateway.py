@@ -390,7 +390,6 @@ class GatewayMarkMixin:
                 self._af_rpc('SetAutofocusParameters', Set(
                     experiment_id=self._experiment_id,
                     relative_range_is_automatic=BoolValue(value=False),
-                    relative_search_range=DoubleValue(value=high_m-low_m),
                     lower_limit=DoubleValue(value=low_m), upper_limit=DoubleValue(value=high_m),
                 ), timeout=self._timeout)
             except grpc.RpcError as error:
@@ -418,11 +417,11 @@ class GatewayMarkMixin:
             raise ValueError("采图实验需使用软件对比度／强度 AF，不支持反射式 AF")
         scalar = lambda name: getattr(getattr(params, name, None), 'value',
                                       getattr(params, name, None))
+        # ZEN 3.14 rejects specifying relative_search_range together with lower_limit/upper_limit.
         values = dict(experiment_id=self._experiment_id, autofocus_mode=params.auto_focus_mode,
                 contrast_measure=params.contrast_measure, search_strategy="Full",
                 autofocus_sampling=params.autofocus_sampling,
                 relative_range_is_automatic=BoolValue(value=False),
-                relative_search_range=DoubleValue(value=high_m-low_m),
                 lower_limit=DoubleValue(value=low_m), upper_limit=DoubleValue(value=high_m))
         for name, wrapper in (('offset', DoubleValue), ('use_acquisition_roi', BoolValue)):
             value = scalar(name)
@@ -446,8 +445,7 @@ class GatewayMarkMixin:
                               Get(experiment_id=self._experiment_id), self._timeout)
         if (actual.relative_range_is_automatic or actual.search_strategy.casefold() != 'full'
                 or not isclose(actual.lower_limit, low_m, rel_tol=0, abs_tol=1e-12)
-                or not isclose(actual.upper_limit, high_m, rel_tol=0, abs_tol=1e-12)
-                or not isclose(actual.relative_search_range, high_m-low_m, rel_tol=0, abs_tol=1e-12)):
+                or not isclose(actual.upper_limit, high_m, rel_tol=0, abs_tol=1e-12)):
             raise ValueError("设备未接受所选层的限定 AF 范围，已阻止 Z 移动")
         return {"experiment_id": self._experiment_id, "lower_m": actual.lower_limit,
                 "upper_m": actual.upper_limit, "mode": actual.auto_focus_mode,

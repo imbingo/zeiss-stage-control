@@ -210,9 +210,21 @@ class Workflow:
                 if not isfinite(z):raise ValueError('Z 读回无效')
                 self.events.put(('z_only',z))
                 if getattr(self.device,'_experiment_id',None):
-                    reply=self.device.call_hardware_operation('experiment_status',{'experiment_id':self.device._experiment_id})
-                    status=reply.get('status',reply)
-                    if status.get('is_experiment_running') is not False or status.get('is_acquisition_running') is not False:raise ValueError('实验/采集未明确空闲')
+                    try:
+                        reply=self.device.call_hardware_operation('experiment_status',{'experiment_id':self.device._experiment_id})
+                    except Exception as err:
+                        code=getattr(err,'status',None)
+                        if code is None and callable(getattr(err,'code',None)):
+                            try:code=err.code()
+                            except Exception:code=None
+                        if getattr(code,'name','') in ('INVALID_ARGUMENT','NOT_FOUND'):
+                            self.device._experiment_id=None
+                            reply=None
+                        else:
+                            raise
+                    if reply is not None:
+                        status=reply.get('status',reply)
+                        if status.get('is_experiment_running') is not False or status.get('is_acquisition_running') is not False:raise ValueError('实验/采集未明确空闲')
                 if self.xy_enabled:
                     if self.device.motion_state() is not Motion.IDLE:
                         pending=markers(self.root,self.simulated)
