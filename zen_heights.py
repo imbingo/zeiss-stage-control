@@ -157,7 +157,7 @@ def save_height_scan(scan):
 
 
 def execute_heights(
-    w, device, p, common, path, report, record_root, output_root, fingerprint, event
+    w, device, p, common, path, report, record_root, output_root, fingerprint, event, af_photo
 ):
     count = p["surface_count"]
     faces = p["surfaces"][:count]
@@ -320,6 +320,7 @@ def execute_heights(
                                 f"height_{run_id}_{key[:8]}_p{index+1:04d}_Z{face_index+1}",
                                 (rec_stack_dir, out_stack_dir),
                                 peak_quality=quality,
+                                view_label=f"P{index+1:02d} · Z{face_index+1} · {path}",
                             )
                         except PeakQualityError as error:
                             sample.update(error.roi_stats)
@@ -327,7 +328,7 @@ def execute_heights(
                         sample.update(
                             stack_directory=str(out_stack_dir),
                             record_stack_directory=str(rec_stack_dir),
-                            mip_path=str(out_stack_dir / "mip.tif"),
+                            **({"mip_path": str(out_stack_dir / "mip.tif")} if device.include_mip else {}),
                             roi_side_px=fit_res["roi_side_px"],
                             roi_count=fit_res["roi_count"],
                             valid_roi_count=fit_res["valid_roi_count"],
@@ -341,7 +342,7 @@ def execute_heights(
                                 "point_index": index + 1,
                                 "surface": face_index + 1,
                                 "path": str(out_stack_dir),
-                                "mip_path": str(out_stack_dir / "mip.tif"),
+                                **({"mip_path": str(out_stack_dir / "mip.tif")} if device.include_mip else {}),
                                 "planes": fit_res["image_shape"][0],
                                 "roi_area_px": fit_res["roi_area_px"],
                                 "valid_roi_count": fit_res["valid_roi_count"],
@@ -349,7 +350,8 @@ def execute_heights(
                             }
                         )
                     else:
-                        device.autofocus(face["experiment"], z, half, timeout)
+                        device.autofocus(face["experiment"], z, half, timeout,
+                                         photo=af_photo(p, path, index+1, face_index+1))
                 finally:
                     # AF preparation or Z-stack capture may clone the loaded experiment again.
                     sample["experiment_id"] = getattr(w.device, "_experiment_id", None)

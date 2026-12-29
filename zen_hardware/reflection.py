@@ -28,6 +28,8 @@ REQUIRED_SERVICES = {
 OPTIONAL_SERVICES = (
     "zen_api.lm.acquisition.v1.ExperimentSwAutofocusService",
     "zen_api.lm.acquisition.v1beta.ExperimentSwAutofocusService",
+    "zen_api.lm.acquisition.v1.TilesService",
+    "zen_api.lm.acquisition.v1beta.TilesService",
     "zen_api.lm.acquisition.v1.DefiniteFocusService",
     "zen_api.lm.hardware.v2.ObjectiveChangerService",
     "zen_api.lm.hardware.v2.OptovarService",
