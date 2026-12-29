@@ -36,26 +36,50 @@ def wait_for_arrival(
     if not isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("到位超时必须为有限正数")
     deadline = monotonic() + timeout_seconds
+    compat = bool(getattr(device, "position_stability_compat", False))
+    stable_reads = 0
+    previous_xy = None
+    drift_limit = min(tolerance_m, 1e-6)
     while True:
         if stop.is_set():
             raise PositionCheckInterrupted("已请求停止后续采集，设备状态需独立确认")
         state = device.motion_state()
         if state not in (Motion.IDLE, Motion.MOVING):
-            raise MoveFailed("XY 运动状态无法确认")
+            raise MoveFailed(getattr(device, "xy_block_reason", "") or "XY 运动状态无法确认")
+        raw_motion = getattr(device, "last_xy_motion", {}).get("raw_state")
+        use_stability = compat and raw_motion == 0
         if state is Motion.IDLE:
             xy, within_tolerance = check_xy(device, target, tolerance_m)
             if on_read is not None:
                 on_read(xy)
             if stop.is_set():
                 raise PositionCheckInterrupted("已请求停止后续采集，设备状态需独立确认")
-            if within_tolerance:
-                # A fresh in-tolerance read is a valid confirmation even if the
-                # deadline passed between polls; the timeout only bounds the wait.
-                return xy
+            if not use_stability:
+                if within_tolerance:
+                    # A fresh in-tolerance read is a valid confirmation even if the
+                    # deadline passed between polls; the timeout only bounds the wait.
+                    return xy
+            else:
+                unchanged = (
+                    previous_xy is None
+                    or hypot(xy[0] - previous_xy[0], xy[1] - previous_xy[1]) <= drift_limit
+                )
+                if within_tolerance and unchanged:
+                    stable_reads += 1
+                    previous_xy = xy
+                    if stable_reads >= 4:
+                        return xy
+                else:
+                    stable_reads = 1 if within_tolerance else 0
+                    previous_xy = xy if within_tolerance else None
+        else:
+            stable_reads = 0
+            previous_xy = None
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise MoveFailed("XY 到位确认超时")
-        stop.wait(min(remaining, 0.05))
+        wait_step = (0.20 if stable_reads == 3 else 0.10) if use_stability else 0.05
+        stop.wait(min(remaining, wait_step))
 
 
 def xy_deviation(target_um, actual_m):

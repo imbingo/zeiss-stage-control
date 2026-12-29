@@ -28,6 +28,8 @@ def sanitize(value):
         if text(value.get(key)) is not None: result[key]=value[key]
     if value.get('xy_mode') in ('motorized', 'no_xy'):
         result['xy_mode'] = value['xy_mode']
+    if type(value.get('xy_compat_30')) is bool:
+        result['xy_compat_30'] = value['xy_compat_30']
     connection = value.get('connection', {})
     if isinstance(connection, dict):
         result['connection'] = {key: val for key in ('ZEN_GATEWAY_ADDRESS', 'ZEN_GATEWAY_CA', 'ZEN_ALLOW_FOCUS_V1', 'ZEN_ALLOW_UNVERIFIED_AF', 'ZEN_ALLOW_DEFINITE_FOCUS')

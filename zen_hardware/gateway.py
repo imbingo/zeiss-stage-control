@@ -58,7 +58,7 @@ def secure_channel(address, certificate, token):
 class GatewayDevice(GatewayMarkMixin, GatewayControlsMixin, RpcDiagnosticsMixin):
     def __init__(self, channel_factory, *, rpc_timeout=5.0, xy_enabled=True,
                  allow_focus_v1=False, allow_unverified_af=False,
-                 allow_definite_focus=False):
+                 allow_definite_focus=False, position_stability_compat=False):
         self.clear_rpc_trace()
         self.xy_enabled = xy_enabled
         # Explicit opt-in only: Focus v1 reports micrometres where v2 reports
@@ -72,6 +72,11 @@ class GatewayDevice(GatewayMarkMixin, GatewayControlsMixin, RpcDiagnosticsMixin)
         # (infrared-reflection surface detection, ZEN-bounded range). It is the
         # fallback when the software AF service is absent; never silent.
         self.allow_definite_focus = allow_definite_focus
+        # Explicit opt-in only: for field-verified LSM stages reporting
+        # StageState=3 (NORMAL) and StageMotionState=0 (UNSPECIFIED), use
+        # bounded multi-sample position readback stability instead of IDLE.
+        self.position_stability_compat = bool(position_stability_compat)
+        self.xy_feedback_note = ""
         from .capability import CapabilityMatrix
         self.capabilities = CapabilityMatrix()
         self._channel_factory = channel_factory
@@ -206,11 +211,23 @@ class GatewayDevice(GatewayMarkMixin, GatewayControlsMixin, RpcDiagnosticsMixin)
             self._rpc_trace[-1].update(info)
         return info
 
+    @property
+    def xy_feedback_mode(self):
+        if (
+            self.position_stability_compat
+            and getattr(self, "stage_feedback", {}).get("raw_state") == 3
+            and getattr(self, "last_xy_motion", {}).get("raw_state") == 0
+        ):
+            return "position_stability_3_0"
+        return "standard"
+
     def motion_state(self):
         """Effective motion interlock. Keep raw, independent RPCs available for diagnostics."""
         import grpc
-        from time import monotonic
+        from math import hypot, isfinite
+        from time import monotonic, sleep
         self.xy_block_reason = ""
+        self.xy_feedback_note = ""
         self.stage_feedback = {}
         self.last_xy_motion = {}
         original = self._timeout
@@ -235,6 +252,42 @@ class GatewayDevice(GatewayMarkMixin, GatewayControlsMixin, RpcDiagnosticsMixin)
             }.get(code, "载台状态未明确正常，请执行 XY 载台只读诊断")
             self.xy_block_reason += " · " + self.stage_feedback['enum_name']
             return Motion.ERROR if code == 2 else Motion.UNKNOWN
+        if (
+            motion is Motion.UNKNOWN
+            and self.position_stability_compat
+            and self.last_xy_motion.get("raw_state") == 0
+        ):
+            # Explicit 3/0 position-stability compat mode: raw MotionState stays
+            # 0 (UNSPECIFIED), and stationary status is verified via 2 bounded
+            # readback samples rather than faking IDLE.
+            try:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("位置稳态核验超时")
+                self._timeout = min(original, remaining)
+                xy1 = self.read_xy()
+                if not all(isfinite(v) for v in xy1):
+                    raise ValueError("XY 位置回读无效")
+                wait_s = min(0.05, max(0.0, (deadline - monotonic()) / 3.0))
+                if wait_s > 0:
+                    sleep(wait_s)
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("位置稳态核验超时")
+                self._timeout = min(original, remaining)
+                xy2 = self.read_xy()
+                if not all(isfinite(v) for v in xy2):
+                    raise ValueError("XY 位置回读无效")
+            except (grpc.RpcError, TimeoutError, ValueError) as error:
+                self.xy_block_reason = f"位置稳态核验失败：{error}"
+                return Motion.UNKNOWN
+            finally:
+                self._timeout = original
+            if hypot(xy2[0] - xy1[0], xy2[1] - xy1[1]) > 1e-6:
+                self.xy_block_reason = "位置稳态核验检测到 XY 正在变化（外部或未结束运动）"
+                return Motion.MOVING
+            self.xy_feedback_note = "3/0 位置稳态兼容模式（MotionState=UNSPECIFIED，已通过双采稳态核验）"
+            return Motion.IDLE
         if motion is not Motion.IDLE:
             self.xy_block_reason = {Motion.ERROR:"XY 运动错误", Motion.MOVING:"XY 正在运动"}.get(
                 motion, "XY 运动反馈未指定或未知") + " · " + self.last_xy_motion["enum_name"]

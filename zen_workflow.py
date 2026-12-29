@@ -170,16 +170,21 @@ class Workflow:
                 self.xy_trial = None
                 if recovery or markers(self.root,self.simulated):
                     self._state("设备状态待确认")
-                elif self.xy_enabled and self.limited_xy():
+                elif self.xy_enabled and self.limited_xy() and not (
+                    getattr(self.device, "position_stability_compat", False) and motion is Motion.IDLE
+                ):
                     self._state("通信就绪（硬件单步）", detail='XY 反馈受限，只读或受控单步，禁止自动运行')
                 elif self.xy_enabled and motion is not Motion.IDLE:
                     self._state("设备状态待确认", detail=getattr(self.device, "xy_block_reason", "") or "XY 未空闲，请在设备端检查后重新连接")
                 else:
                     capabilities = getattr(self.device, "capabilities", None)
                     unimplemented = capabilities.unimplemented() if capabilities is not None else []
-                    detail = (f"能力矩阵：{len(unimplemented)} 个方法在此系统未实现，详见 capability_report.json"
-                              if unimplemented else "")
-                    self._state("就绪", detail=detail)
+                    parts = []
+                    if getattr(self.device, "xy_feedback_mode", "standard") == "position_stability_3_0":
+                        parts.append("3/0 位置稳态兼容模式（MotionState=UNSPECIFIED，已启用连续坐标稳态到位核验）")
+                    if unimplemented:
+                        parts.append(f"能力矩阵：{len(unimplemented)} 个方法在此系统未实现，详见 capability_report.json")
+                    self._state("就绪", detail="；".join(parts))
             self._save_capabilities()
 
         self._launch(action,kind='connect')

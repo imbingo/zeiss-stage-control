@@ -89,13 +89,15 @@ def build_titlebar(window):
     title = QLabel("LSM测量工作站")
     title.setObjectName("brand")
     layout.addWidget(title)
-    version = QLabel("2.17.6")
+    version = QLabel("2.18.0")
     version.setObjectName("muted")
     layout.addWidget(version)
     window.conn_chip = StatusText("未连接")
     window.mode_chip = StatusText("")
     window.xy_chip = StatusText(
-        "有电动 XY" if window.xy_mode == "motorized" else "无 XY · 单点"
+        "无 XY · 单点"
+        if window.xy_mode == "no_xy"
+        else ("有电动 XY · 3/0 兼容" if getattr(window, "xy_compat_30", False) else "有电动 XY")
     )
     window.recovery_chip = StatusText("无待恢复项")
     for item in (
